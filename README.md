@@ -403,3 +403,84 @@ Exit codes: `0` the audit found nothing to fix, `1` something needs attention
 (failed checksum, no usable fix, a gap longer than 5 s, or stationary jitter),
 `2` a usage or I/O error.
 
+## Field reference
+
+### Sentences decoded
+
+| Sentence | Fields this toolkit reads | Notes |
+| --- | --- | --- |
+| `GGA` | time, lat, lat hemisphere, lon, lon hemisphere, fix quality, satellites, HDOP, altitude, geoid separation, station ID | empty latitude means no position; fix quality 0 means the same thing |
+| `RMC` | time, status, lat, lon, speed (knots), course, date, mode | status `A` valid, `V` void; mode `R` RTK fixed, `F` float, `D` differential |
+| `GSA` | mode, fix type (1/2/3), 12 PRNs, PDOP, HDOP, VDOP, system ID | one GSA per constellation on multi-GNSS receivers |
+| `GSV` | number of messages, message number, satellites in view, then PRN/elevation/azimuth/SNR groups of four | up to four satellites per sentence, up to nine sentences per constellation |
+| `VTG` | course, speed in knots, speed in km/h, mode | magnetic course is left unset on machines without a compass |
+| `ZDA` | UTC time, day, month, year, local zone hours, local zone minutes | the only sentence that carries a full date and time together |
+| `GLL` | lat, lon, time, status, mode | position only; useful when RMC is disabled |
+
+### Coordinate format
+
+`GGA`/`RMC`/`GLL` carry latitude as `ddmm.mmmm` and longitude as `dddmm.mmmm`,
+with the hemisphere in the following field. `2241.59800,S` is 22°41.598′ south,
+i.e. −22.69330°. The parser rejects minutes ≥ 60 instead of silently producing a
+point in the wrong place.
+
+### GGA fix quality
+
+| Code | Meaning | Score weight earned |
+| --- | --- | --- |
+| 0 | no fix | 0.00 |
+| 1 | autonomous GNSS | 0.55 |
+| 2 | differential GNSS / SBAS | 0.75 |
+| 3 | PPS | 0.70 |
+| 4 | RTK fixed | 1.00 |
+| 5 | RTK float | 0.90 |
+| 6 | dead reckoning | 0.25 |
+| 7 | manual input | 0.15 |
+| 8 | simulation | 0.15 |
+
+### Position-quality score
+
+| Component | Weight | Breakpoints |
+| --- | --- | --- |
+| fix | 40 | the fix-quality table above |
+| dilution | 25 | HDOP 1.0 → full, 2.0 → 0.85, 5.0 → 0.55, 10 → 0.25, 20 → 0.05, 30 → 0 (linear between) |
+| satellites | 20 | 4 sats → 0.10, 6 → 0.45, 9 → 0.75, 12 → 0.95, 16 → 1.0 |
+| integrity | 15 | half for a verified checksum, half for RMC status `A` (an unknown status is not penalised) |
+
+Grades: ≥ 90 excellent, ≥ 75 good, ≥ 55 fair, ≥ 30 poor, otherwise unusable.
+Fix quality 0 caps the total at 10.
+
+## Project structure
+
+```text
+nmea-toolkit/
+├── pyproject.toml
+├── README.md
+├── CHANGELOG.md
+├── LICENSE
+├── .gitignore
+├── nmea_toolkit/
+│   ├── __init__.py      # __version__, re-exports
+│   ├── sentences.py     # framing, XOR checksum, GGA/RMC/GSA/GSV/VTG/ZDA/GLL, ddmm.mmmm
+│   ├── quality.py       # fix labels, DOP bands, satellite heuristics, 0-100 score
+│   ├── track.py         # haversine, bearing, speed/climb profiles, gaps, jitter
+│   ├── stats.py         # percentiles, fix distribution, time to first fix, SNR
+│   ├── render.py        # aligned tables, ASCII bars, sparklines, summary blocks
+│   └── cli.py           # parse / summary / track / quality / sats / decode
+└── tests/
+    ├── __init__.py
+    ├── test_sentences.py
+    ├── test_quality.py
+    ├── test_track.py
+    ├── test_stats.py
+    ├── test_render.py
+    ├── test_cli.py
+    └── data/
+        ├── clean_fix.nmea            # multi-constellation GGA/RMC/GSA/GSV/VTG/ZDA, RTK fixed
+        ├── no_fix.nmea               # fix quality 0, empty coordinate fields, 99.99 DOP
+        ├── bad_checksum.nmea         # three corrupted checksums, one unterminated sentence
+        ├── mixed_vendor.nmea         # banners, $PGRME, $PUBX,00, log noise, one bad checksum
+        ├── southern_hemisphere.nmea  # S/E coordinates, DGPS, slow grader
+        └── jitter_stationary.nmea    # parked truck, 0.4 m wander, 13 s dropout
+```
+
