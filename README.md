@@ -484,3 +484,15 @@ nmea-toolkit/
         └── jitter_stationary.nmea    # parked truck, 0.4 m wander, 13 s dropout
 ```
 
+## Tests
+
+```console
+$ python3 -m unittest discover -s tests -t .
+```
+
+One test module per package module plus end-to-end CLI tests, run against the
+fixtures above.
+
+## License
+
+MIT - see [LICENSE](LICENSE). Copyright (c) 2026 Shonjoy Chatterjee.
