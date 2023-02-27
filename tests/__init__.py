@@ -1,0 +1,27 @@
+"""Test package for nmea-toolkit.
+
+Shared helpers live here rather than in a separate support module so the suite
+stays one test module per package module plus ``test_cli``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+from collections.abc import Sequence
+from pathlib import Path
+
+from nmea_toolkit.cli import main
+from nmea_toolkit.sentences import Decoded, Sentence, decode, parse_sentence
+
+DATA = Path(__file__).parent / "data"
+
+
+def data_path(name: str) -> Path:
+    """Absolute path of a fixture, guarding against a typo in a test."""
+    path = DATA / name
+    if not path.exists():  # pragma: no cover - only on a broken checkout
+        raise FileNotFoundError(f"missing fixture: {path}")
+    return path
+
+
