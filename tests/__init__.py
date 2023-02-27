@@ -25,3 +25,17 @@ def data_path(name: str) -> Path:
     return path
 
 
+def fixture(name: str) -> str:
+    """Fixture path as a string, ready for ``argv``."""
+    return str(data_path(name))
+
+
+def lines_of(name: str) -> list[str]:
+    """Raw lines of a fixture, split the way the CLI splits them."""
+    text = data_path(name).read_text(encoding="utf-8")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
