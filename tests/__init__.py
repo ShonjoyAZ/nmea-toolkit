@@ -39,3 +39,18 @@ def lines_of(name: str) -> list[str]:
     return lines
 
 
+def sentences_of(name: str) -> list[Sentence]:
+    """Every sentence that frames from a fixture."""
+    return [item for item in (parse_sentence(line) for line in lines_of(name)) if item is not None]
+
+
+def decoded_of(name: str) -> list[Decoded]:
+    """Every decoded sentence from a fixture."""
+    result: list[Decoded] = []
+    for sentence in sentences_of(name):
+        value = decode(sentence)
+        if value is not None:
+            result.append(value)
+    return result
+
+
