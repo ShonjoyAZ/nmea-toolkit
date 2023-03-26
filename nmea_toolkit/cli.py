@@ -648,3 +648,304 @@ def command_track(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
+def quality_payload(analysis: Analysis) -> dict:
+    """The machine-readable quality report."""
+    scored = [score_gga(fix, rmc_status=_rmc_status_at(analysis, index)) for index, fix in enumerate(analysis.gga)]
+    totals = [score.total for score in scored]
+    hdops = [fix.hdop for fix in analysis.gga if fix.hdop is not None]
+    worst = min(range(len(scored)), key=lambda index: totals[index]) if totals else None
+    return {
+        "file": analysis.path,
+        "epochs": len(analysis.gga),
+        "scores": totals,
+        "mean_score": _mean([float(value) for value in totals]),
+        "median_score": percentile(totals, 50) if totals else None,
+        "grade": position_grade(int(round(_mean([float(value) for value in totals]) or 0)))[0]
+        if totals
+        else None,
+        "worst_epoch": worst,
+        "worst_score": totals[worst] if worst is not None else None,
+        "mean_hdop": _mean(hdops),
+        "dilution": dilution_category(percentile(hdops, 50) if hdops else None),
+        "accuracy": {
+            "horizontal_m": estimated_accuracy(percentile(hdops, 50) if hdops else None)[0],
+        },
+        "weights": {item.name: item.weight for item in scored[0].components} if scored else {},
+        "issues": analysis.issues,
+    }
+
+
+def _rmc_status_at(analysis: Analysis, index: int) -> str | None:
+    """RMC status paired with GGA epoch ``index``, when the log has both.
+
+    Receivers emit GGA and RMC once per epoch in that order, so pairing by
+    position is what a log parser can honestly do.
+    """
+    if index < len(analysis.rmc):
+        return analysis.rmc[index].status
+    return None
+
+
+def _accuracy_text(hdop: float | None) -> str:
+    """Describe the accuracy a DOP implies, without inventing a number."""
+    horizontal, _ = estimated_accuracy(hdop)
+    if horizontal is None:
+        return "unknown (DOP sentinel or missing field)"
+    return f"{horizontal:.2f} m horizontal at UERE {ACCURACY_UERE_M:.0f} m"
+
+
+def render_quality(analysis: Analysis, *, width: int, style: Style) -> str:
+    """Quality report: the 0-100 score, its components and the DOP reference."""
+    hdops = [fix.hdop for fix in analysis.gga if fix.hdop is not None]
+    median_hdop = percentile(hdops, 50) if hdops else None
+    scored = [score_gga(fix, rmc_status=_rmc_status_at(analysis, index)) for index, fix in enumerate(analysis.gga)]
+    lines = [_heading("quality", analysis.path, style, width), ""]
+    if not scored:
+        lines.append("No GGA epochs: nothing to score.")
+        return "\n".join(lines)
+    totals = [score.total for score in scored]
+    worst = min(range(len(scored)), key=lambda index: totals[index])
+    best = max(range(len(scored)), key=lambda index: totals[index])
+    lines.append(
+        summary_block(
+            "Position quality",
+            [
+                ("Epochs scored", str(len(scored))),
+                ("Mean score", f"{_mean([float(value) for value in totals])} / 100"),
+                ("Median score", f"{percentile(totals, 50):.1f} / 100"),
+                ("Best epoch", f"#{best + 1} at {totals[best]} ({scored[best].grade})"),
+                ("Worst epoch", f"#{worst + 1} at {totals[worst]} ({scored[worst].grade})"),
+                ("Verdict", scored[best].meaning),
+                ("Median HDOP", _pair(median_hdop, 2)),
+                ("Dilution", dilution_category(median_hdop)),
+                ("Estimated accuracy", _accuracy_text(median_hdop)),
+            ],
+        )
+    )
+    lines.append("")
+    lines.append("Score breakdown for the worst epoch")
+    worst_score = scored[worst]
+    rows = [
+        [component.name, f"{component.weight:.0f}", f"{component.fraction:.2f}", f"{component.points:.1f}"]
+        for component in worst_score.components
+    ]
+    rows.append(["total", "100", "", f"{worst_score.total}"])
+    lines.append(table(["component", "weight", "earned", "points"], rows, max_width=width))
+    lines.append("")
+    lines.append(
+        style.dim(
+            "  fix 40 + dilution 25 + satellites 20 + integrity 15 = 100; "
+            f"weakest link: {worst_score.weakest.name}"
+        )
+    )
+    lines.append("")
+    lines.append("Dilution reference (UERE 2 m)")
+    rows = [
+        [
+            band.category,
+            f"{band.lower:.1f}-{'inf' if math.isinf(band.upper) else format(band.upper, '.1f')}",
+            f"{band.horizontal_m:.0f} m",
+            f"{band.vertical_m:.0f} m",
+            band.meaning,
+        ]
+        for band in dop_accuracy_table()
+    ]
+    lines.append(table(["band", "HDOP", "horiz", "vert", "meaning"], rows, max_width=width))
+    lines.append("")
+    lines.append("Per-epoch score")
+    rows = [
+        [
+            str(index + 1),
+            _pair(fix.hdop, 2),
+            str(fix.num_sats),
+            fix_label(fix.fix_quality),
+            str(score.total),
+            score.grade,
+        ]
+        for index, (fix, score) in enumerate(zip(analysis.gga, scored))
+        if index < 20
+    ]
+    lines.append(
+        table(
+            ["epoch", "hdop", "sats", "fix", "score", "grade"],
+            rows,
+            max_width=width,
+        )
+    )
+    lines.append("")
+    lines.append("Score trend  " + sparkline([float(value) for value in totals], width=min(72, max(20, width - 14))))
+    return "\n".join(lines)
+
+
+def command_quality(args: argparse.Namespace) -> int:
+    """``quality``: score the fix and explain the score."""
+    analysis = analyse(args.file, args.max_lines)
+    if args.json:
+        _emit_json(quality_payload(analysis))
+        return EXIT_ISSUES if analysis.issues else EXIT_OK
+    style = Style(not args.no_color)
+    _write(render_quality(analysis, width=resolve_width(args.width), style=style))
+    _write_issues(analysis, style)
+    return EXIT_ISSUES if analysis.issues else EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# sats
+# ---------------------------------------------------------------------------
+
+
+def sats_payload(analysis: Analysis) -> dict:
+    """The machine-readable satellite report."""
+    snr = snr_distribution(analysis.gsv)
+    return {
+        "file": analysis.path,
+        "gsv_blocks": len(analysis.gsv),
+        "constellations": {
+            talker: {"in_view": count, "talker_name": _talker_name(talker)}
+            for talker, count in sats_by_constellation(analysis.gsv).items()
+        },
+        "snr": {
+            talker: {
+                "count": stats.count,
+                "mean": stats.mean,
+                "median": stats.median,
+                "min": stats.minimum,
+                "max": stats.maximum,
+                "weak": stats.weak_count,
+            }
+            for talker, stats in snr.items()
+        },
+        "sats_used": [fix.num_sats for fix in analysis.gga],
+        "issues": analysis.issues,
+    }
+
+
+def _talker_name(talker: str) -> str:
+    """Readable constellation name for a talker id."""
+    return TALKER_NAMES.get(talker, talker)
+
+
+def render_sats(analysis: Analysis, *, width: int, style: Style) -> str:
+    """Satellite report: in view per constellation, SNR spread, count trend."""
+    in_view = sats_by_constellation(analysis.gsv)
+    snr = snr_distribution(analysis.gsv)
+    lines = [_heading("sats", analysis.path, style, width), ""]
+    if not in_view and not analysis.gga:
+        lines.append("No GSV or GGA sentences: no satellite data to report.")
+        return "\n".join(lines)
+    if in_view:
+        lines.append("Satellites in view (GSV)")
+        rows = [
+            [_talker_name(talker), talker, str(count)]
+            for talker, count in in_view.items()
+        ]
+        rows.append(["total", "", str(sum(in_view.values()))])
+        lines.append(table(["constellation", "talker", "in view"], rows, max_width=width))
+        lines.append("")
+    if snr:
+        lines.append("Carrier-to-noise ratio per constellation (dBHz)")
+        rows = [
+            [
+                _talker_name(talker),
+                stats.constellation,
+                str(stats.count),
+                f"{stats.p10:.0f}",
+                f"{stats.median:.0f}",
+                f"{stats.p90:.0f}",
+                f"{stats.maximum}",
+                f"{stats.weak_share:.0%}",
+            ]
+            for talker, stats in sorted(snr.items())
+        ]
+        lines.append(
+            table(
+                ["constellation", "talker", "samples", "p10", "median", "p90", "max", "weak"],
+                rows,
+                max_width=width,
+            )
+        )
+        lines.append("")
+        lines.append("SNR spread (p10 to p90, one cell per dBHz step from 15 to 55)")
+        rows = [
+            [talker, _snr_bar(stats, width=min(40, max(12, width - 34)))]
+            for talker, stats in sorted(snr.items())
+        ]
+        lines.append(table(["talker", "spread"], rows, max_width=width))
+        weakest = min(snr.values(), key=lambda item: item.median)
+        lines.append("")
+        lines.append(
+            style.dim(
+                f"  weakest constellation: {_talker_name(weakest.constellation)} "
+                f"(median {weakest.median:.0f} dBHz, {weakest.weak_share:.0%} below 30 dBHz)"
+            )
+        )
+    if analysis.gga:
+        series = [fix.num_sats for fix in analysis.gga]
+        per_constellation = _gsa_sets(analysis)
+        lines.append("")
+        lines.append(
+            summary_block(
+                "Used in the solution",
+                [
+                    ("GGA epochs", str(len(analysis.gga))),
+                    ("Mean satellites", _pair(_mean([float(value) for value in series]), 1)),
+                    ("Min / max", f"{min(series)} / {max(series)}"),
+                    ("Median", f"{percentile(series, 50):.0f}"),
+                    ("Assessment", satellite_assessment(int(percentile(series, 50)), max(1, len(in_view)))[0]),
+                ],
+            )
+        )
+        if per_constellation:
+            lines.append("")
+            lines.append("GSA satellite sets")
+            rows = [
+                [_talker_name(talker), str(system), str(len(sats)), " ".join(f"{prn:02d}" for prn in sats)]
+                for talker, system, sats in per_constellation
+            ]
+            lines.append(table(["constellation", "system", "n", "PRNs"], rows, max_width=width))
+        lines.append("")
+        lines.append("Satellites used over time")
+        lines.append("  " + sparkline(series, width=min(72, max(20, width - 4))))
+    return "\n".join(lines)
+
+
+def _gsa_sets(analysis: Analysis) -> list[tuple[str, int, tuple[int, ...]]]:
+    """The first GSA satellite set per talker, with its GNSS system id."""
+    seen: dict[str, tuple[str, int, tuple[int, ...]]] = {}
+    for gsa in analysis.gsa:
+        if gsa.talker in seen:
+            continue
+        seen[gsa.talker] = (gsa.talker, gsa.system_id or 0, gsa.satellites)
+    return list(seen.values())
+
+
+def _snr_bar(stats: SnrStats, *, width: int) -> str:
+    """A tiny inline bar showing where the SNR distribution sits, 15-55 dBHz."""
+    low, high, span = 15.0, 55.0, 40.0
+    cells = [" "] * width
+    start = int(max(0.0, min(1.0, (stats.p10 - low) / span)) * (width - 1))
+    end = int(max(0.0, min(1.0, (stats.p90 - low) / span)) * (width - 1))
+    for index in range(start, end + 1):
+        cells[index] = "-"
+    median = int(max(0.0, min(1.0, (stats.median - low) / span)) * (width - 1))
+    cells[median] = "|"
+    return "".join(cells)
+
+
+def command_sats(args: argparse.Namespace) -> int:
+    """``sats``: satellites in view, SNR spread and the count trend."""
+    analysis = analyse(args.file, args.max_lines)
+    if args.json:
+        _emit_json(sats_payload(analysis))
+        return EXIT_ISSUES if analysis.issues else EXIT_OK
+    style = Style(not args.no_color)
+    _write(render_sats(analysis, width=resolve_width(args.width), style=style))
+    _write_issues(analysis, style)
+    return EXIT_ISSUES if analysis.issues else EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# decode
+# ---------------------------------------------------------------------------
+
+
