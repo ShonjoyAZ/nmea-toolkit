@@ -949,3 +949,229 @@ def command_sats(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _record(decoded: Decoded) -> dict:
+    """A decoded sentence as plain JSON-able data."""
+    record = dataclasses.asdict(decoded)
+    record["kind"] = type(decoded).__name__.lower()
+    return record
+
+
+def render_decode(analysis: Analysis, *, width: int, style: Style, limit: int, kind: str | None) -> str:
+    """Field-by-field decode of the sentences in a log."""
+    lines = [_heading("decode", analysis.path, style, width), ""]
+    selected = [
+        decoded
+        for decoded in analysis.decoded
+        if kind is None or type(decoded).__name__.upper() == kind.upper()
+    ]
+    if not selected:
+        lines.append("Nothing decoded for that filter.")
+        return "\n".join(lines)
+    for index, decoded in enumerate(selected[:limit], start=1):
+        name = type(decoded).__name__
+        lines.append(style.bold(f"[{index}] {name}"))
+        budget = max(20, width - 26)
+        rows = []
+        for item in dataclasses.fields(decoded):
+            text = _field_text(getattr(decoded, item.name))
+            if len(text) > budget:
+                text = text[: budget - 3] + "..."
+            rows.append([item.name, text])
+        lines.append(table(["field", "value"], rows, align=["<", "<"], indent="  ", max_width=width))
+    if len(selected) > limit:
+        lines.append(style.dim(f"... {len(selected) - limit} more decoded sentence(s)"))
+    return "\n".join(lines)
+
+
+def _field_text(value: object) -> str:
+    """Render one decoded field for the decode report."""
+    if value is None:
+        return "-"
+    if isinstance(value, tuple):
+        if not value:
+            return "()"
+        parts = []
+        for item in value:
+            if dataclasses.is_dataclass(item):
+                parts.append(",".join(f"{key}={val}" for key, val in dataclasses.asdict(item).items()))
+            else:
+                parts.append(str(item))
+        return "; ".join(parts)
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def decode_payload(analysis: Analysis, kind: str | None) -> dict:
+    """The machine-readable decode report."""
+    selected = [
+        _record(decoded)
+        for decoded in analysis.decoded
+        if kind is None or type(decoded).__name__.upper() == kind.upper()
+    ]
+    return {"file": analysis.path, "records": selected, "issues": analysis.issues}
+
+
+def command_decode(args: argparse.Namespace) -> int:
+    """``decode``: dump every field of every sentence, or of one raw sentence."""
+    style = Style(not args.no_color)
+    if args.sentence:
+        sentence = parse_sentence(args.sentence)
+        if sentence is None:
+            print(f"{PROG}: not an NMEA sentence: {args.sentence!r}", file=sys.stderr)
+            return EXIT_ERROR
+        try:
+            decoded = decode(sentence)
+        except ValueError as error:
+            print(f"{PROG}: {error}", file=sys.stderr)
+            return EXIT_ERROR
+        analysis = Analysis(path="<argument>")
+        analysis.sentences.append(sentence)
+        if decoded is not None:
+            analysis.decoded.append(decoded)
+        if args.json:
+            _emit_json(
+                {
+                    "file": "<argument>",
+                    "talker": sentence.talker,
+                    "identifier": sentence.identifier,
+                    "checksum": sentence.checksum,
+                    "checksum_ok": sentence.checksum_ok,
+                    "records": [_record(decoded)] if decoded is not None else [],
+                }
+            )
+            return EXIT_OK if decoded is not None else EXIT_ISSUES
+        _write(render_decode(analysis, width=resolve_width(args.width), style=style, limit=1, kind=None))
+        return EXIT_OK if decoded is not None else EXIT_ISSUES
+    analysis = analyse(args.file, args.max_lines)
+    if args.json:
+        _emit_json(decode_payload(analysis, args.type))
+        return EXIT_ISSUES if analysis.issues else EXIT_OK
+    limit = args.limit if args.limit > 0 else 10
+    _write(render_decode(analysis, width=resolve_width(args.width), style=style, limit=limit, kind=args.type))
+    _write_issues(analysis, style)
+    return EXIT_ISSUES if analysis.issues else EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# wiring
+# ---------------------------------------------------------------------------
+
+
+def common_parser() -> argparse.ArgumentParser:
+    """Flags every subcommand accepts, whether before or after the subcommand."""
+    parser = argparse.ArgumentParser(add_help=False)
+    # Defaults are SUPPRESS so a flag given before the subcommand is not reset by
+    # the subparser's own default; ``_normalise`` fills the gaps afterwards.
+    parser.add_argument(
+        "--file", "-f", metavar="PATH", default=argparse.SUPPRESS, help="NMEA log to read, or - for stdin"
+    )
+    parser.add_argument(
+        "--max-lines",
+        type=int,
+        metavar="N",
+        default=argparse.SUPPRESS,
+        help="stop reading after N lines",
+    )
+    parser.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON instead of a report"
+    )
+    parser.add_argument(
+        "--no-color", action="store_true", default=argparse.SUPPRESS, help="disable ANSI colour"
+    )
+    parser.add_argument(
+        "--width", type=int, metavar="N", default=argparse.SUPPRESS, help="render width (default: terminal width)"
+    )
+    parser.add_argument(
+        "--limit", type=int, metavar="N", default=argparse.SUPPRESS, help="rows to print in long tables"
+    )
+    return parser
+
+
+#: Defaults for flags that may be omitted entirely.
+_DEFAULTS = {
+    "file": None,
+    "max_lines": None,
+    "json": False,
+    "no_color": False,
+    "width": None,
+    "limit": 0,
+    "type": None,
+    "sentence": None,
+}
+
+
+def _normalise(args: argparse.Namespace) -> argparse.Namespace:
+    """Fill in the flags the parser was told to suppress."""
+    for name, default in _DEFAULTS.items():
+        if not hasattr(args, name):
+            setattr(args, name, default)
+    return args
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the parser with every subcommand attached."""
+    common = common_parser()
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Audit NMEA 0183 GNSS receiver logs: framing, fix quality, track and satellites.",
+        epilog=f"Example: {PROG} summary --file clean_fix.nmea",
+        parents=[common],
+    )
+    parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
+    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    parse = subparsers.add_parser(
+        "parse", help="list the sentences a log frames", parents=[common]
+    )
+    parse.set_defaults(func=command_parse)
+
+    summary = subparsers.add_parser("summary", help="report log contents and fix quality", parents=[common])
+    summary.set_defaults(func=command_summary)
+
+    track = subparsers.add_parser("track", help="distance, speed, gaps and jitter", parents=[common])
+    track.set_defaults(func=command_track)
+
+    quality = subparsers.add_parser("quality", help="score the fix 0-100 and explain it", parents=[common])
+    quality.set_defaults(func=command_quality)
+
+    sats = subparsers.add_parser("sats", help="satellites in view and SNR spread", parents=[common])
+    sats.set_defaults(func=command_sats)
+
+    decode_cmd = subparsers.add_parser("decode", help="dump decoded fields", parents=[common])
+    decode_cmd.add_argument(
+        "--type",
+        metavar="GGA",
+        help="only sentences of this type (GGA, RMC, GSA, GSV, VTG, ZDA, GLL)",
+    )
+    decode_cmd.add_argument(
+        "--sentence",
+        metavar="NMEA",
+        help="decode one raw sentence instead of a file",
+    )
+    decode_cmd.set_defaults(func=command_decode)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point; returns the process exit code."""
+    parser = build_parser()
+    args = _normalise(parser.parse_args(list(argv) if argv is not None else None))
+    if not getattr(args, "command", None):
+        parser.print_help()
+        return EXIT_ERROR
+    if not getattr(args, "file", None) and not getattr(args, "sentence", None):
+        print(f"{PROG}: --file is required (or use decode --sentence)", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        return int(args.func(args))
+    except OSError as error:
+        print(f"{PROG}: {error}", file=sys.stderr)
+        return EXIT_ERROR
+    except ValueError as error:
+        print(f"{PROG}: {error}", file=sys.stderr)
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through the entry point
+    raise SystemExit(main())
