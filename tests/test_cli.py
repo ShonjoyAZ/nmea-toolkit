@@ -114,3 +114,78 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("17", out)
 
 
+class TrackTests(unittest.TestCase):
+    def test_clean_track(self) -> None:
+        code, out, _ = run_cli(["track", "--file", CLEAN, "--no-color"])
+        self.assertEqual(code, 0)
+        self.assertIn("Points", out)
+        self.assertIn("12.0", out)
+        self.assertIn("Speed profile", out)
+        self.assertNotIn("Gaps over the threshold", out)
+
+    def test_jitter_fixture_reports_gap_and_jitter(self) -> None:
+        code, out, _ = run_cli(["track", "--file", JITTER, "--no-color"])
+        self.assertEqual(code, 1)
+        self.assertIn("Gaps over the threshold", out)
+        self.assertIn("13.0 s", out)
+        self.assertIn("Stationary jitter", out)
+        self.assertIn("positions wander while the machine is parked", out)
+
+    def test_json_track(self) -> None:
+        code, out, _ = run_cli(["track", "--file", JITTER, "--json"])
+        payload = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["points"], 35)
+        self.assertEqual(len(payload["gaps"]), 1)
+        self.assertAlmostEqual(payload["gaps"][0]["duration_s"], 13.0)
+        self.assertEqual(len(payload["jitter"]), 1)
+        self.assertIn("p50", payload["speed_percentiles"])
+
+    def test_rmc_only_log_still_builds_a_track(self) -> None:
+        text = "\n".join(
+            [
+                "$GNRMC,081500.00,A,2241.59800,S,11747.29800,E,3.33,187.60,110524,0.8,E,R,S*50",
+                "$GNRMC,081501.00,A,2241.59621,S,11747.29774,E,3.33,187.60,110524,0.8,E,R,S*5D",
+            ]
+        )
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "rmc.nmea"
+            path.write_text(text + "\n", encoding="utf-8")
+            code, out, _ = run_cli(["track", "--file", str(path), "--no-color"])
+        self.assertIn(code, (0, 1))
+        self.assertIn("Points", out)
+
+
+class QualityTests(unittest.TestCase):
+    def test_southern_dgps_report(self) -> None:
+        code, out, _ = run_cli(["quality", "--file", SOUTHERN, "--no-color", "--width", "100"])
+        self.assertEqual(code, 0)
+        self.assertIn("Mean score", out)
+        self.assertIn("Score breakdown for the worst epoch", out)
+        self.assertIn("fix             40", out)
+        self.assertIn("Dilution reference (UERE 2 m)", out)
+        self.assertIn("differential GNSS / SBAS", out)
+
+    def test_no_fix_log_scores_unusable(self) -> None:
+        code, out, _ = run_cli(["quality", "--file", NO_FIX, "--no-color"])
+        self.assertEqual(code, 1)
+        self.assertIn("unusable", out)
+
+    def test_json_quality(self) -> None:
+        code, out, _ = run_cli(["quality", "--file", CLEAN, "--json"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["epochs"], 6)
+        self.assertEqual(payload["mean_score"], 100.0)
+        self.assertEqual(payload["grade"], "excellent")
+        self.assertEqual(payload["weights"], {"fix": 40.0, "dilution": 25.0, "satellites": 20.0, "integrity": 15.0})
+
+    def test_quality_without_gga_is_explained(self) -> None:
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "empty.nmea"
+            path.write_text("$GNZDA,081500.00,11,05,2024,00,00*75\n", encoding="utf-8")
+            code, out, _ = run_cli(["quality", "--file", str(path), "--no-color"])
+        self.assertEqual(code, 1)
+        self.assertIn("No GGA epochs", out)
+
+
