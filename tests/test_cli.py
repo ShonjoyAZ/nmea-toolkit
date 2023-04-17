@@ -255,3 +255,57 @@ class DecodeTests(unittest.TestCase):
         self.assertIn("Nothing decoded for that filter", out)
 
 
+class ArgumentTests(unittest.TestCase):
+    def test_no_subcommand_prints_help_and_fails(self) -> None:
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = main([])
+        self.assertEqual(code, 2)
+        self.assertIn("usage:", buffer.getvalue())
+
+    def test_missing_file_is_an_error(self) -> None:
+        code, _, err = run_cli(["summary"])
+        self.assertEqual(code, 2)
+        self.assertIn("--file is required", err)
+
+    def test_unreadable_file_is_an_error(self) -> None:
+        code, _, err = run_cli(["summary", "--file", "/nonexistent/path.nmea"])
+        self.assertEqual(code, 2)
+        self.assertIn("No such file", err)
+
+    def test_version_flag(self) -> None:
+        buffer = io.StringIO()
+        with self.assertRaises(SystemExit) as caught, redirect_stdout(buffer):
+            main(["--version"])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn(f"nmea-toolkit {__version__}", buffer.getvalue())
+
+    def test_flags_before_the_subcommand_work(self) -> None:
+        code, out, _ = run_cli(["--file", CLEAN, "--no-color", "summary"])
+        self.assertEqual(code, 0)
+        self.assertIn("NMEA sentences", out)
+
+    def test_stdin_dash(self) -> None:
+        payload = "\n".join(lines_of("clean_fix.nmea")) + "\n"
+        original = io.StringIO(payload)
+        import sys
+
+        saved = sys.stdin
+        sys.stdin = original
+        try:
+            code, out, _ = run_cli(["summary", "--file", "-", "--no-color"])
+        finally:
+            sys.stdin = saved
+        self.assertEqual(code, 0)
+        self.assertIn("NMEA sentences      102", out)
+
+    def test_version_is_reported_in_the_heading(self) -> None:
+        _, out, _ = run_cli(["summary", "--file", CLEAN, "--no-color"])
+        self.assertIn(f"nmea-toolkit {__version__}", out)
+
+    def test_gap_threshold_is_documented_in_constant(self) -> None:
+        self.assertEqual(GAP_THRESHOLD_S, 5.0)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
