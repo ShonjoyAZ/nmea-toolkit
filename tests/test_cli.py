@@ -189,3 +189,69 @@ class QualityTests(unittest.TestCase):
         self.assertIn("No GGA epochs", out)
 
 
+class SatsTests(unittest.TestCase):
+    def test_constellation_table(self) -> None:
+        code, out, _ = run_cli(["sats", "--file", CLEAN, "--no-color", "--width", "100"])
+        self.assertEqual(code, 0)
+        self.assertIn("GPS", out)
+        self.assertIn("GLONASS", out)
+        self.assertIn("Galileo", out)
+        self.assertIn("BeiDou", out)
+        self.assertIn("total                       32", out)
+        self.assertIn("Carrier-to-noise ratio per constellation", out)
+        self.assertIn("GSA satellite sets", out)
+        self.assertIn("weakest constellation", out)
+
+    def test_json_sats(self) -> None:
+        code, out, _ = run_cli(["sats", "--file", CLEAN, "--json"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["constellations"]["GP"]["in_view"], 11)
+        self.assertEqual(payload["constellations"]["GB"]["talker_name"], "BeiDou")
+        self.assertEqual(len(payload["sats_used"]), 6)
+
+    def test_no_satellite_data(self) -> None:
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "silent.nmea"
+            path.write_text("\n", encoding="utf-8")
+            code, out, _ = run_cli(["sats", "--file", str(path), "--no-color"])
+        self.assertEqual(code, 1)
+        self.assertIn("no satellite data to report", out)
+
+
+class DecodeTests(unittest.TestCase):
+    def test_decode_one_type(self) -> None:
+        code, out, _ = run_cli(["decode", "--file", CLEAN, "--no-color", "--type", "GGA", "--limit", "1"])
+        self.assertEqual(code, 0)
+        self.assertIn("[1] GGA", out)
+        self.assertIn("station_id", out)
+        self.assertIn("0042", out)
+        self.assertNotIn("[2]", out)
+
+    def test_decode_a_raw_sentence(self) -> None:
+        code, out, _ = run_cli(
+            ["decode", "--sentence", "$GNRMC,081500.00,A,2241.59800,S,11747.29800,E,3.33,187.60,110524,0.8,E,R,S*50"]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("[1] RMC", out)
+        self.assertIn("2024-05-11", out)
+
+    def test_decode_rejects_non_nmea(self) -> None:
+        code, _, err = run_cli(["decode", "--sentence", "hello world"])
+        self.assertEqual(code, 2)
+        self.assertIn("not an NMEA sentence", err)
+
+    def test_json_decode(self) -> None:
+        code, out, _ = run_cli(["decode", "--file", CLEAN, "--json", "--type", "VTG"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(payload["records"]), 6)
+        self.assertEqual(payload["records"][0]["kind"], "vtg")
+        self.assertAlmostEqual(payload["records"][0]["speed_kmh"], 12.0)
+
+    def test_unknown_type_filter(self) -> None:
+        code, out, _ = run_cli(["decode", "--file", CLEAN, "--no-color", "--type", "GNS"])
+        self.assertEqual(code, 0)
+        self.assertIn("Nothing decoded for that filter", out)
+
+
