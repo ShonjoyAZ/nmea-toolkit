@@ -154,3 +154,97 @@ def is_rtk(code: int) -> bool:
     return code in (4, 5)
 
 
+@dataclass(frozen=True, slots=True)
+class DopBand:
+    """One row of the dilution-of-precision reference table."""
+
+    lower: float
+    upper: float
+    category: str
+    horizontal_m: float
+    vertical_m: float
+    meaning: str
+
+
+def _interpolate(
+    value: float, points: tuple[tuple[float, float], ...]
+) -> float:
+    """Piecewise-linear lookup; clamps outside the first and last breakpoint."""
+    if value <= points[0][0]:
+        return points[0][1]
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if value <= x1:
+            if x1 == x0:
+                return y1
+            return y0 + (y1 - y0) * (value - x0) / (x1 - x0)
+    return points[-1][1]
+
+
+def dilution_category(hdop: float | None) -> str:
+    """Name the dilution band a DOP value falls in.
+
+    >>> dilution_category(0.8)
+    'ideal'
+    >>> dilution_category(12.5)
+    'fair'
+    >>> dilution_category(None)
+    'unknown'
+    """
+    if hdop is None:
+        return "unknown"
+    if hdop <= 1.0:
+        return "ideal"
+    if hdop <= 2.0:
+        return "excellent"
+    if hdop <= 5.0:
+        return "good"
+    if hdop <= 10.0:
+        return "moderate"
+    if hdop <= 20.0:
+        return "fair"
+    return "poor"
+
+
+#: Standard dilution bands, with the accuracy each implies at
+#: :data:`ACCURACY_UERE_M`.
+DOP_BANDS: tuple[DopBand, ...] = (
+    DopBand(0.0, 1.0, "ideal", 2.0, 2.8, "survey-grade geometry"),
+    DopBand(1.0, 2.0, "excellent", 4.0, 5.6, "open sky, full constellation"),
+    DopBand(2.0, 5.0, "good", 10.0, 14.0, "normal field geometry"),
+    DopBand(5.0, 10.0, "moderate", 20.0, 28.0, "obstructed sky, pit wall or cab roof"),
+    DopBand(10.0, 20.0, "fair", 40.0, 56.0, "few satellites, position will drift"),
+    DopBand(20.0, float("inf"), "poor", 200.0, 280.0, "treat as no fix"),
+)
+
+
+def estimated_accuracy(
+    hdop: float | None,
+    *,
+    vdop: float | None = None,
+    uere_m: float = ACCURACY_UERE_M,
+) -> tuple[float | None, float | None]:
+    """Estimate ``(horizontal, vertical)`` error in metres from DOP values.
+
+    Horizontal error is ``HDOP * UERE``.  Vertical error is ``VDOP * UERE``
+    scaled by 1.4, because a satellite constellation is always thinner near the
+    horizon than overhead - the same reason GPS vertical error is roughly 1.5x
+    its horizontal error in practice.
+
+    A DOP of 50 or more is the NMEA "no value" sentinel - receivers emit 99.99
+    while they have no solution - so it returns ``(None, None)`` rather than a
+    four-kilometre error bar.
+
+    >>> estimated_accuracy(0.9)
+    (1.8, None)
+    >>> estimated_accuracy(0.9, vdop=1.6)
+    (1.8, 4.48)
+    """
+    if hdop is None or hdop >= NO_VALUE_DOP:
+        hdop = None
+    if vdop is not None and vdop >= NO_VALUE_DOP:
+        vdop = None
+    horizontal = None if hdop is None else round(hdop * uere_m, 2)
+    vertical = None if vdop is None else round(vdop * uere_m * 1.4, 2)
+    return horizontal, vertical
+
+
