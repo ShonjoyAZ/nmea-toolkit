@@ -248,3 +248,100 @@ def estimated_accuracy(
     return horizontal, vertical
 
 
+def dop_accuracy_table(uere_m: float = ACCURACY_UERE_M) -> list[DopBand]:
+    """The dilution reference table, recomputed for a given UERE.
+
+    >>> [band.category for band in dop_accuracy_table()]
+    ['ideal', 'excellent', 'good', 'moderate', 'fair', 'poor']
+    """
+    rows: list[DopBand] = []
+    for band in DOP_BANDS:
+        # Report the error at the top of the band, capped at the point where the
+        # band has already stopped being useful.
+        probe = min(band.upper, 30.0)
+        rows.append(
+            DopBand(
+                lower=band.lower,
+                upper=band.upper,
+                category=band.category,
+                horizontal_m=round(probe * uere_m, 1),
+                vertical_m=round(probe * uere_m * 1.4, 1),
+                meaning=band.meaning,
+            )
+        )
+    return rows
+
+
+def satellite_assessment(num_sats: int, constellations: int = 1) -> tuple[str, str]:
+    """Judge a satellite count, allowing for how many constellations it spans.
+
+    Two constellations at eight satellites each give a better geometry than one
+    constellation with sixteen, because the extra satellites spread across the
+    sky rather than clustering.  Each extra constellation is therefore worth
+    about two satellites for the purposes of the label.
+
+    >>> satellite_assessment(18, 4)
+    ('excellent', '24.0 effective satellites across 4 constellations')
+    >>> satellite_assessment(3)
+    ('insufficient', '3 satellites, no 3D fix possible')
+    """
+    if num_sats <= 0:
+        return "none", "no satellites reported"
+    effective = num_sats + 2.0 * max(0, constellations - 1)
+    detail = f"{num_sats} satellites"
+    if constellations > 1:
+        detail = f"{effective:.1f} effective satellites across {constellations} constellations"
+    if num_sats < 4:
+        return "insufficient", f"{num_sats} satellites, no 3D fix possible"
+    if num_sats == 4:
+        return "minimum", f"{detail}; a single dropout will break the fix"
+    if effective < 7:
+        return "marginal", detail
+    if effective < 10:
+        return "good", detail
+    if effective < 14:
+        return "very good", detail
+    return "excellent", detail
+
+
+@dataclass(frozen=True, slots=True)
+class ScoreComponent:
+    """One weighted slice of the position-quality score."""
+
+    name: str
+    weight: float
+    fraction: float
+
+    @property
+    def points(self) -> float:
+        """Weighted contribution to the 0-100 score."""
+        return self.weight * self.fraction
+
+    @property
+    def lost(self) -> float:
+        """Points this component gave away, i.e. ``weight - points``."""
+        return self.weight - self.points
+
+
+@dataclass(frozen=True, slots=True)
+class QualityScore:
+    """A 0-100 position-quality score with its components and grade."""
+
+    total: int
+    grade: str
+    meaning: str
+    components: tuple[ScoreComponent, ...]
+
+    def component(self, name: str) -> ScoreComponent:
+        """Look one component up by name."""
+        for item in self.components:
+            if item.name == name:
+                return item
+        raise KeyError(name)
+
+    @property
+    def weakest(self) -> ScoreComponent:
+        """The component losing the most points, i.e. the fix to chase first."""
+        return max(self.components, key=lambda item: item.lost)
+
+
