@@ -345,3 +345,57 @@ class QualityScore:
         return max(self.components, key=lambda item: item.lost)
 
 
+def position_grade(total: int) -> tuple[str, str]:
+    """Map a 0-100 score onto ``(grade, meaning)``.
+
+    >>> position_grade(96)
+    ('excellent', 'centimetre or better, suitable for machine control')
+    """
+    for threshold, grade, meaning in GRADES:
+        if total >= threshold:
+            return grade, meaning
+    return GRADES[-1][1], GRADES[-1][2]
+
+
+def quality_score(
+    *,
+    fix_quality: int,
+    num_sats: int,
+    hdop: float | None,
+    rmc_status: str | None = None,
+    checksum_ok: bool = True,
+) -> QualityScore:
+    """Score one epoch from 0 to 100.
+
+    ``rmc_status`` is optional because a log may hold GGA alone; an unknown
+    status is not penalised, only a reported ``V``.  ``checksum_ok`` is the
+    caller's verdict on the sentence that carried the fix.
+    """
+    dilution = _interpolate(hdop if hdop is not None else 99.0, DOP_BREAKPOINTS)
+    satellites = _interpolate(float(num_sats), SAT_BREAKPOINTS)
+    status_ok = rmc_status is None or rmc_status.upper() == "A"
+    integrity = 0.5 * (1.0 if checksum_ok else 0.0) + 0.5 * (1.0 if status_ok else 0.0)
+    components = (
+        ScoreComponent("fix", WEIGHTS["fix"], fix_rating(fix_quality)),
+        ScoreComponent("dilution", WEIGHTS["dilution"], dilution),
+        ScoreComponent("satellites", WEIGHTS["satellites"], satellites),
+        ScoreComponent("integrity", WEIGHTS["integrity"], integrity),
+    )
+    total = int(round(sum(item.points for item in components)))
+    if fix_quality == 0:
+        total = min(total, NO_FIX_SCORE_CAP)
+    grade, meaning = position_grade(total)
+    return QualityScore(total=total, grade=grade, meaning=meaning, components=components)
+
+
+def score_gga(
+    gga: GGA, *, rmc_status: str | None = None, checksum_ok: bool = True
+) -> QualityScore:
+    """Score a decoded :class:`~nmea_toolkit.sentences.GGA` epoch."""
+    return quality_score(
+        fix_quality=gga.fix_quality,
+        num_sats=gga.num_sats,
+        hdop=gga.hdop,
+        rmc_status=rmc_status,
+        checksum_ok=checksum_ok,
+    )
