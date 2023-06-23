@@ -203,3 +203,5 @@ class ScoreTests(unittest.TestCase):
         self.assertGreater(min(clean), max(dgps))
 
 
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
