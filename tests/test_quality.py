@@ -111,3 +111,95 @@ class DilutionTests(unittest.TestCase):
         self.assertGreater(default[-1].horizontal_m, default[0].horizontal_m)
 
 
+class SatelliteTests(unittest.TestCase):
+    def test_no_satellites(self) -> None:
+        label, detail = satellite_assessment(0)
+        self.assertEqual(label, "none")
+        self.assertIn("no satellites", detail)
+
+    def test_insufficient_and_minimum(self) -> None:
+        self.assertEqual(satellite_assessment(3)[0], "insufficient")
+        self.assertEqual(satellite_assessment(4)[0], "minimum")
+
+    def test_rising_quality(self) -> None:
+        labels = [satellite_assessment(count)[0] for count in (5, 8, 11, 18)]
+        self.assertEqual(labels, ["marginal", "good", "very good", "excellent"])
+
+    def test_extra_constellations_improve_the_judgement(self) -> None:
+        single = satellite_assessment(5, 1)[0]
+        multi = satellite_assessment(5, 2)[0]
+        self.assertEqual(single, "marginal")
+        self.assertEqual(multi, "good")
+        self.assertIn("effective", satellite_assessment(5, 2)[1])
+
+
+class ScoreTests(unittest.TestCase):
+    def test_weights_sum_to_one_hundred(self) -> None:
+        self.assertEqual(sum(WEIGHTS.values()), 100.0)
+
+    def test_rtk_fixed_clean_epoch_scores_full_marks(self) -> None:
+        score = score_gga(gga_from(RTK_FIXED), rmc_status="A")
+        self.assertIsInstance(score, QualityScore)
+        self.assertEqual(score.total, 100)
+        self.assertEqual(score.grade, "excellent")
+        self.assertEqual([item.name for item in score.components], ["fix", "dilution", "satellites", "integrity"])
+
+    def test_autonomous_poor_geometry_scores_low(self) -> None:
+        score = quality_score(fix_quality=1, num_sats=5, hdop=9.8)
+        self.assertLess(score.total, 55)
+        self.assertIn(score.grade, {"poor", "fair"})
+        self.assertGreater(score.component("dilution").lost, 15.0)
+
+    def test_no_fix_is_capped(self) -> None:
+        score = score_gga(gga_from(NO_FIX))
+        self.assertEqual(score.total, NO_FIX_SCORE_CAP)
+        self.assertEqual(score.grade, "unusable")
+
+    def test_weakest_component_is_the_biggest_loss(self) -> None:
+        score = quality_score(fix_quality=4, num_sats=32, hdop=0.68, rmc_status="V")
+        self.assertEqual(score.weakest.name, "integrity")
+
+    def test_void_status_costs_integrity_points(self) -> None:
+        active = quality_score(fix_quality=2, num_sats=12, hdop=1.2, rmc_status="A")
+        void = quality_score(fix_quality=2, num_sats=12, hdop=1.2, rmc_status="V")
+        self.assertGreater(active.total, void.total)
+
+    def test_unknown_rmc_status_is_not_penalised(self) -> None:
+        without = quality_score(fix_quality=2, num_sats=12, hdop=1.2)
+        with_active = quality_score(fix_quality=2, num_sats=12, hdop=1.2, rmc_status="A")
+        self.assertEqual(without.total, with_active.total)
+
+    def test_failed_checksum_costs_integrity_points(self) -> None:
+        good = quality_score(fix_quality=4, num_sats=20, hdop=0.9)
+        bad = quality_score(fix_quality=4, num_sats=20, hdop=0.9, checksum_ok=False)
+        self.assertLess(bad.total, good.total)
+        self.assertAlmostEqual(good.total - bad.total, 7.5, places=0)
+
+    def test_missing_hdop_is_scored_as_the_worst_dilution(self) -> None:
+        unknown = quality_score(fix_quality=1, num_sats=8, hdop=None)
+        terrible = quality_score(fix_quality=1, num_sats=8, hdop=40.0)
+        self.assertEqual(unknown.component("dilution").fraction, terrible.component("dilution").fraction)
+
+    def test_total_matches_component_sum(self) -> None:
+        score = quality_score(fix_quality=5, num_sats=14, hdop=1.4, rmc_status="A")
+        self.assertEqual(score.total, round(sum(item.points for item in score.components)))
+
+    def test_component_lookup_raises_for_a_missing_name(self) -> None:
+        score = quality_score(fix_quality=1, num_sats=8, hdop=2.0)
+        with self.assertRaises(KeyError):
+            score.component("elevation")
+
+    def test_grades_are_ordered(self) -> None:
+        thresholds = [threshold for threshold, _, _ in GRADES]
+        self.assertEqual(thresholds, sorted(thresholds, reverse=True))
+        self.assertEqual(position_grade(100)[0], "excellent")
+        self.assertEqual(position_grade(60)[0], "fair")
+        self.assertEqual(position_grade(0)[0], "unusable")
+
+    def test_fixture_epochs_score_differently_by_quality(self) -> None:
+        clean = [score_gga(fix).total for fix in decoded_of("clean_fix.nmea") if isinstance(fix, GGA)]
+        dgps = [score_gga(fix).total for fix in decoded_of("southern_hemisphere.nmea") if isinstance(fix, GGA)]
+        self.assertTrue(clean and dgps)
+        self.assertGreater(min(clean), max(dgps))
+
+
