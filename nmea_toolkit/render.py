@@ -96,3 +96,106 @@ def rule(width: int, char: str = "-") -> str:
     return char * max(0, width)
 
 
+def table(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    *,
+    align: Sequence[str] | None = None,
+    indent: str = "",
+    max_width: int | None = None,
+) -> str:
+    """Render an aligned text table.
+
+    ``align`` holds ``"<"`` or ``">"`` per column; the default is left for the
+    first column and right for the rest, which is what makes a numeric table
+    readable.  Columns are dropped from the right when ``max_width`` would be
+    exceeded, so a wide report degrades instead of wrapping.
+    """
+    if not headers:
+        return ""
+    widths = [visible_width(header) for header in headers]
+    body = [[str(cell) for cell in row] for row in rows]
+    for row in body:
+        for index, cell in enumerate(row[: len(widths)]):
+            widths[index] = max(widths[index], visible_width(cell))
+    aligns = list(align or ["<"] + [">"] * (len(widths) - 1))
+    while len(aligns) < len(widths):
+        aligns.append(">")
+
+    def line(cells: Sequence[str]) -> str:
+        parts = [
+            cell.ljust(widths[index]) if aligns[index] == "<" else cell.rjust(widths[index])
+            for index, cell in enumerate(cells[: len(widths)])
+        ]
+        return indent + "  ".join(parts).rstrip()
+
+    keep = len(widths)
+    if max_width is not None:
+        while keep > 1:
+            total = sum(widths[:keep]) + 2 * (keep - 1) + len(indent)
+            if total <= max_width:
+                break
+            keep -= 1
+    headers_out = line([str(header) for header in headers[:keep]])
+    lines = [headers_out, indent + rule(visible_width(headers_out) - len(indent))]
+    for row in body:
+        lines.append(line(row[:keep]))
+    return "\n".join(lines)
+
+
+def summary_block(
+    title: str,
+    rows: Sequence[tuple[str, str]],
+    *,
+    indent: str = "",
+    separator: str = "-",
+) -> str:
+    """A titled block of ``label: value`` pairs, labels aligned."""
+    if not rows:
+        return f"{indent}{title}"
+    key_width = max(visible_width(str(key)) for key, _ in rows)
+    lines = [f"{indent}{title}", indent + separator * max(len(title), key_width + 2)]
+    for key, value in rows:
+        lines.append(f"{indent}{str(key).ljust(key_width)}  {value}")
+    return "\n".join(lines)
+
+
+def bar(value: float, maximum: float, width: int = 30, char: str = BAR_CHAR) -> str:
+    """A proportional bar of at most ``width`` characters.
+
+    >>> bar(5, 10, width=10)
+    '#####'
+    >>> bar(0, 10, width=10)
+    ''
+    """
+    if maximum <= 0 or value <= 0 or width <= 0:
+        return ""
+    filled = int(round(value / maximum * width))
+    return char * max(0, min(width, filled))
+
+
+def bar_rows(
+    rows: Sequence[tuple[str, float, str]],
+    *,
+    width: int = 30,
+    label_width: int | None = None,
+    indent: str = "",
+) -> str:
+    """Bars with a left label and a right annotation.
+
+    Each row is ``(label, value, annotation)``; the longest value sets the scale.
+    """
+    if not rows:
+        return ""
+    keys = max((visible_width(str(label)) for label, _, _ in rows), default=0)
+    if label_width is not None:
+        keys = label_width
+    maximum = max((value for _, value, _ in rows), default=0.0)
+    lines: list[str] = []
+    for label, value, annotation in rows:
+        lines.append(
+            f"{indent}{str(label).ljust(keys)}  {bar(value, maximum, width).ljust(width)}  {annotation}"
+        )
+    return "\n".join(lines)
+
+
