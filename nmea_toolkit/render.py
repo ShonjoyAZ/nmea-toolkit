@@ -199,3 +199,99 @@ def bar_rows(
     return "\n".join(lines)
 
 
+def sparkline(values: Sequence[float | None], *, width: int | None = None) -> str:
+    """A one-line ASCII sparkline; ``None`` values become the blank level.
+
+    >>> sparkline([0, 1, 2, 3])
+    ' -*@'
+    >>> sparkline([5, 5, 5])
+    '==='
+    """
+    if not values:
+        return ""
+    series = list(values)
+    if width is not None and width > 0 and len(series) > width:
+        series = _resample(series, width)
+    known = [value for value in series if value is not None]
+    if not known:
+        return " " * len(series)
+    low, high = min(known), max(known)
+    span = high - low
+    top = len(SPARK_RAMP) - 1
+    chars: list[str] = []
+    for value in series:
+        if value is None:
+            chars.append(" ")
+            continue
+        if span <= 0:
+            # A flat series is a fact worth seeing: draw a level line, not blanks.
+            chars.append(SPARK_RAMP[top // 2])
+            continue
+        level = int(round((value - low) / span * top))
+        chars.append(SPARK_RAMP[max(0, min(top, level))])
+    return "".join(chars)
+
+
+def _resample(values: Sequence[float | None], width: int) -> list[float | None]:
+    """Reduce ``values`` to ``width`` samples by averaging each bucket."""
+    if width >= len(values):
+        return list(values)
+    buckets: list[float | None] = []
+    step = len(values) / width
+    for index in range(width):
+        start = int(index * step)
+        end = max(start + 1, int((index + 1) * step))
+        window = [value for value in values[start:end] if value is not None]
+        buckets.append(sum(window) / len(window) if window else None)
+    return buckets
+
+
+def histogram(
+    values: Sequence[float],
+    *,
+    bins: int = 10,
+    width: int = 30,
+    char: str = BAR_CHAR,
+    digits: int = 0,
+) -> str:
+    """A vertical-count ASCII histogram of ``values``.
+
+    Each line is ``lower-upper  bar  count``; the bars scale to the fullest bin.
+    """
+    if not values or bins <= 0:
+        return ""
+    low = min(values)
+    high = max(values)
+    if high == low:
+        high = low + 1.0
+    span = (high - low) / bins
+    counts = [0] * bins
+    for value in values:
+        index = min(bins - 1, int((value - low) / span))
+        counts[index] += 1
+    peak = max(counts)
+    lines: list[str] = []
+    for index, count in enumerate(counts):
+        lower = low + index * span
+        upper = lower + span
+        label = f"{lower:.{digits}f}-{upper:.{digits}f}"
+        lines.append(f"{label}  {bar(count, peak, width, char).ljust(width)}  {count}")
+    return "\n".join(lines)
+
+
+def format_duration(seconds: float | None) -> str:
+    """Human duration: ``0.5 s``, ``12.3 s``, ``2 m 05 s``, ``1 h 04 m``."""
+    if seconds is None:
+        return "-"
+    if seconds < 0:
+        return f"-{format_duration(-seconds)}"
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    if seconds < 3600:
+        minutes, rest = divmod(int(round(seconds)), 60)
+        return f"{minutes} m {rest:02d} s"
+    hours, rest = divmod(int(round(seconds)), 3600)
+    minutes = rest // 60
+    return f"{hours} h {minutes:02d} m"
+
+
