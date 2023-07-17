@@ -295,3 +295,30 @@ def format_duration(seconds: float | None) -> str:
     return f"{hours} h {minutes:02d} m"
 
 
+def format_metres(value: float | None, *, digits: int = 1) -> str:
+    """Distance in metres, switching to kilometres above 1 km."""
+    if value is None:
+        return "-"
+    if abs(value) >= 1000.0:
+        return f"{value / 1000.0:.2f} km"
+    return f"{value:.{digits}f} m"
+
+
+def format_bytes(value: int) -> str:
+    """Byte count with a unit suffix."""
+    size = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024.0 or unit == "GiB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{size:.1f} GiB"
+
+
+def resolve_width(requested: int | None, *, fallback: int = 100) -> int:
+    """Terminal width to render at: the flag, else the terminal, else ``fallback``."""
+    if requested and requested > 0:
+        return requested
+    try:
+        return shutil.get_terminal_size((fallback, 24)).columns
+    except OSError:  # pragma: no cover - only when stdout is closed
+        return fallback
