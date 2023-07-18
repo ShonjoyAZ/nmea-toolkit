@@ -49,3 +49,74 @@ class VisibleWidthTests(unittest.TestCase):
         self.assertEqual(visible_width(""), 0)
 
 
+class RuleTests(unittest.TestCase):
+    def test_length(self) -> None:
+        self.assertEqual(rule(5), "-----")
+        self.assertEqual(rule(3, "="), "===")
+
+    def test_negative_is_empty(self) -> None:
+        self.assertEqual(rule(-2), "")
+
+
+class TableTests(unittest.TestCase):
+    def test_alignment_and_separator(self) -> None:
+        rendered = table(["name", "n"], [["a", "1"], ["bbb", "22"]])
+        lines = rendered.splitlines()
+        self.assertEqual(lines[0], "name   n")
+        self.assertEqual(lines[1], "--------")  # separator spans the header row
+        self.assertTrue(lines[2].startswith("a"))
+        self.assertTrue(lines[2].endswith("1"))
+
+    def test_numeric_columns_are_right_aligned(self) -> None:
+        rendered = table(["label", "value"], [["x", "7"], ["y", "100"]])
+        self.assertIn("  100", rendered)
+        self.assertIn("    7", rendered)
+
+    def test_custom_alignment(self) -> None:
+        rendered = table(["l", "r"], [["x", "y"]], align=["<", "<"])
+        self.assertIn("x  y", rendered)
+
+    def test_indent_is_applied(self) -> None:
+        rendered = table(["a"], [["1"]], indent="  ")
+        self.assertTrue(all(line.startswith("  ") for line in rendered.splitlines()))
+
+    def test_narrow_width_drops_columns(self) -> None:
+        rendered = table(["first", "second", "third"], [["aaaa", "bbbb", "cccc"]], max_width=12)
+        self.assertIn("first", rendered)
+        self.assertNotIn("third", rendered)
+        self.assertLessEqual(max(len(line) for line in rendered.splitlines()), 20)
+
+    def test_empty_headers(self) -> None:
+        self.assertEqual(table([], []), "")
+
+    def test_no_rows_still_prints_header_and_rule(self) -> None:
+        rendered = table(["a", "b"], []).splitlines()
+        self.assertEqual(len(rendered), 2)
+
+    def test_ansi_cells_do_not_break_the_layout(self) -> None:
+        rendered = table(["state"], [[Style(True).bad("bad checksum")]])
+        self.assertEqual(len(rendered.splitlines()), 3)
+
+
+class SummaryBlockTests(unittest.TestCase):
+    def test_title_and_rows(self) -> None:
+        rendered = summary_block("Log", [("Lines", "102"), ("Bad checksums", "0")])
+        lines = rendered.splitlines()
+        self.assertEqual(lines[0], "Log")
+        self.assertEqual(lines[1], "-" * 15)  # widest label plus two spaces
+        self.assertIn("Lines", lines[2])
+        self.assertTrue(lines[2].endswith("102"))
+
+    def test_labels_are_aligned(self) -> None:
+        rendered = summary_block("T", [("a", "1"), ("bbbb", "2")]).splitlines()
+        self.assertTrue(rendered[2].startswith("a   "))
+        self.assertTrue(rendered[3].startswith("bbbb"))
+
+    def test_indent_and_separator(self) -> None:
+        rendered = summary_block("T", [("a", "1")], indent="  ", separator="=")
+        self.assertTrue(rendered.splitlines()[1].startswith("  ="))
+
+    def test_empty_rows_prints_title_only(self) -> None:
+        self.assertEqual(summary_block("T", []), "T")
+
+
