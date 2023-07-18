@@ -120,3 +120,61 @@ class SummaryBlockTests(unittest.TestCase):
         self.assertEqual(summary_block("T", []), "T")
 
 
+class BarTests(unittest.TestCase):
+    def test_proportional_length(self) -> None:
+        self.assertEqual(bar(5, 10, width=10), BAR_CHAR * 5)
+        self.assertEqual(bar(10, 10, width=10), BAR_CHAR * 10)
+
+    def test_zero_and_negative(self) -> None:
+        self.assertEqual(bar(0, 10, width=10), "")
+        self.assertEqual(bar(-1, 10, width=10), "")
+
+    def test_zero_maximum(self) -> None:
+        self.assertEqual(bar(5, 0, width=10), "")
+
+    def test_never_exceeds_width(self) -> None:
+        self.assertEqual(len(bar(1000, 10, width=7)), 7)
+
+    def test_alternate_character(self) -> None:
+        self.assertEqual(bar(2, 4, width=4, char="="), "==")
+
+
+class BarRowsTests(unittest.TestCase):
+    def test_rows_align_labels(self) -> None:
+        rendered = bar_rows([("GPS", 10, "10"), ("GLONASS", 5, "5")])
+        lines = rendered.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("GPS      "))
+        self.assertIn("GLONASS", lines[1])
+
+    def test_annotation_is_kept(self) -> None:
+        self.assertIn("42%", bar_rows([("a", 1, "42%")]))
+
+    def test_empty(self) -> None:
+        self.assertEqual(bar_rows([]), "")
+
+
+class SparklineTests(unittest.TestCase):
+    def test_ramp_matches_a_monotonic_series(self) -> None:
+        self.assertEqual(sparkline([0, 1, 2, 3]), " -*@")
+
+    def test_flat_series_draws_a_level_line(self) -> None:
+        self.assertEqual(sparkline([5, 5, 5]), SPARK_RAMP[4] * 3)
+
+    def test_missing_values_become_blanks(self) -> None:
+        # A single known value is a flat series, so it draws the level character.
+        self.assertEqual(sparkline([None, 1]), " " + SPARK_RAMP[4])
+
+    def test_all_missing(self) -> None:
+        self.assertEqual(sparkline([None, None]), "  ")
+
+    def test_empty(self) -> None:
+        self.assertEqual(sparkline([]), "")
+
+    def test_width_resamples(self) -> None:
+        self.assertEqual(len(sparkline([1, 2, 3, 4, 5, 6, 7, 8], width=4)), 4)
+
+    def test_width_larger_than_series_is_ignored(self) -> None:
+        self.assertEqual(len(sparkline([1, 2, 3], width=9)), 3)
+
+
