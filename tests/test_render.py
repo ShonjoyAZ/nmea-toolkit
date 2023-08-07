@@ -178,3 +178,51 @@ class SparklineTests(unittest.TestCase):
         self.assertEqual(len(sparkline([1, 2, 3], width=9)), 3)
 
 
+class HistogramTests(unittest.TestCase):
+    def test_bins_and_counts(self) -> None:
+        rendered = histogram([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], bins=5, width=10)
+        lines = rendered.splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(lines[-1].rstrip().endswith("2"))
+
+    def test_constant_series(self) -> None:
+        lines = histogram([3, 3, 3], bins=2).splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].rstrip().endswith("3"))
+
+    def test_empty(self) -> None:
+        self.assertEqual(histogram([], bins=4), "")
+        self.assertEqual(histogram([1, 2], bins=0), "")
+
+    def test_labels_can_carry_decimals(self) -> None:
+        rendered = histogram([0.1, 0.2, 0.3], bins=2, digits=1)
+        self.assertIn("0.1-0.2", rendered)
+
+
+class FormatTests(unittest.TestCase):
+    def test_durations(self) -> None:
+        self.assertEqual(format_duration(None), "-")
+        self.assertEqual(format_duration(0.0), "0.0 s")
+        self.assertEqual(format_duration(12.34), "12.3 s")
+        self.assertEqual(format_duration(65), "1 m 05 s")
+        self.assertEqual(format_duration(3900), "1 h 05 m")
+        self.assertEqual(format_duration(-1.5), "-1.5 s")
+
+    def test_metres(self) -> None:
+        self.assertEqual(format_metres(None), "-")
+        self.assertEqual(format_metres(16.75, digits=2), "16.75 m")
+        self.assertEqual(format_metres(1234.0), "1.23 km")
+
+    def test_bytes(self) -> None:
+        self.assertEqual(format_bytes(512), "512 B")
+        self.assertEqual(format_bytes(2048), "2.0 KiB")
+        self.assertEqual(format_bytes(5 * 1024 * 1024), "5.0 MiB")
+
+    def test_resolve_width(self) -> None:
+        self.assertEqual(resolve_width(42), 42)
+        self.assertGreater(resolve_width(None, fallback=90), 0)
+        self.assertEqual(resolve_width(0, fallback=77), 77)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
