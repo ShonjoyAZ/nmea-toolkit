@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here.
 
+## [1.5.0] - 2023-08-07
+
+- test: extend quality suite
+- feat(render): add Style, visible_width, rule
+- feat(render): add table, summary_block, bar
+- feat(render): add sparkline, histogram, format_duration
+- feat(render): add format_metres, format_bytes, resolve_width
+- test: cover StyleTests, VisibleWidthTests
+- test: cover RuleTests, TableTests, SummaryBlockTests
+- test: cover BarTests, BarRowsTests, SparklineTests
+
 ## [1.4.0] - 2023-06-21
 
 - test: cover TrackTests, QualityTests
