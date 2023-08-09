@@ -1,0 +1,249 @@
+"""NMEA 0183 framing and sentence decoding.
+
+A receiver on a machine streams plain text over a serial port::
+
+    $GNGGA,081500.00,2241.59801,S,11747.29802,E,4,18,0.68,712.401,M,32.118,M,,0042*6B
+
+Everything here follows from three properties of that line:
+
+* the address field carries a two character talker (``GN``, ``GP``, ``GL``, ...)
+  followed by the three character sentence identifier (``GGA``, ``RMC``, ...);
+* latitude and longitude are ``ddmm.mmmm`` / ``dddmm.mmmm``, *not* decimal
+  degrees, and the hemisphere sits in the next field;
+* the trailing ``*hh`` is the XOR of every character between ``$`` and ``*``.
+
+Field logs are never as clean as the standard.  :func:`parse_sentence` therefore
+tolerates a timestamp or log-level prefix in front of ``$``, ``\\r``-only line
+endings, blank lines, unterminated lines without a checksum, receiver banner
+lines and interleaved proprietary sentences (``$PGRME``, ``$PUBX,00``).  Lines
+that are not NMEA at all come back as ``None`` and are counted by the caller.
+
+:func:`decode` turns a :class:`Sentence` into one of the sentence dataclasses.
+Latitude and longitude reach those dataclasses as signed decimal degrees, so a
+southern or western fix is negative by the time any other module sees it.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+
+__all__ = [
+    "MAX_SENTENCE_LENGTH",
+    "TALKER_NAMES",
+    "Decoded",
+    "GGA",
+    "GLL",
+    "GSA",
+    "GSV",
+    "RMC",
+    "Satellite",
+    "Sentence",
+    "VTG",
+    "ZDA",
+    "build_sentence",
+    "checksum",
+    "decode",
+    "elapsed_seconds",
+    "iter_sentences",
+    "parse_coordinate",
+    "parse_sentence",
+    "split_address",
+]
+
+#: NMEA 0183 caps a standard sentence at 82 characters; proprietary payloads
+#: such as u-blox ``$PUBX,00`` run longer, so the accepted ceiling is generous.
+MAX_SENTENCE_LENGTH = 200
+
+#: Talker identifiers seen on multi-constellation receivers.
+TALKER_NAMES: dict[str, str] = {
+    "GP": "GPS",
+    "GL": "GLONASS",
+    "GA": "Galileo",
+    "GB": "BeiDou",
+    "BD": "BeiDou",
+    "GQ": "QZSS",
+    "GI": "NavIC",
+    "GN": "GNSS",
+    "P": "proprietary",
+}
+
+_HEX = frozenset("0123456789abcdefABCDEF")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def checksum(body: str) -> int:
+    """Return the NMEA XOR checksum of ``body`` (the text between ``$`` and ``*``).
+
+    >>> checksum("GPGLL,4916.45,N,12311.12,W,225444,A")
+    49
+    """
+    value = 0
+    for char in body:
+        value ^= ord(char)
+    return value
+
+
+def build_sentence(body: str) -> str:
+    """Assemble ``body`` into a complete, correctly checksummed sentence.
+
+    ``body`` excludes the leading ``$`` and the trailing ``*hh``.
+
+    >>> build_sentence("GPGLL,4916.45,N,12311.12,W,225444,A")
+    '$GPGLL,4916.45,N,12311.12,W,225444,A*31'
+    """
+    return f"${body}*{checksum(body):02X}"
+
+
+def split_address(body: str) -> tuple[str, str, tuple[str, ...]]:
+    """Split a sentence body into ``(talker, identifier, data fields)``.
+
+    A proprietary address (``PGRME``, ``PUBX``) reports talker ``P`` and the
+    remaining characters as the identifier, because the two-character talker
+    convention does not apply to them.
+
+    >>> split_address("GNGGA,081500.00,2241.59801,S")
+    ('GN', 'GGA', ('081500.00', '2241.59801', 'S'))
+    >>> split_address("PUBX,00,081500.00")
+    ('P', 'UBX', ('00', '081500.00'))
+    """
+    address, _, rest = body.partition(",")
+    fields = tuple(rest.split(",")) if rest else ()
+    # Proprietary first: "$P" + a three or four character manufacturer code, and
+    # no standard talker begins with P.
+    if address[:1].upper() == "P" and len(address) in (4, 5):
+        return "P", address[1:].upper(), fields
+    if len(address) == 5:
+        return address[:2].upper(), address[2:].upper(), fields
+    return "", address.upper(), fields
+
+
+@dataclass(frozen=True, slots=True)
+class Sentence:
+    """One framed NMEA line, before any interpretation of its fields."""
+
+    raw: str
+    address: str
+    talker: str
+    identifier: str
+    fields: tuple[str, ...]
+    checksum: int | None
+    checksum_ok: bool
+
+    @property
+    def kind(self) -> str:
+        """Short sentence identifier, e.g. ``GGA``."""
+        return self.identifier
+
+    @property
+    def is_proprietary(self) -> bool:
+        """True for vendor sentences such as ``$PGRME`` or ``$PUBX,00``."""
+        return self.talker == "P"
+
+    @property
+    def talker_name(self) -> str:
+        """Human name of the talker, e.g. ``GLONASS`` for ``GL``."""
+        return TALKER_NAMES.get(self.talker, self.talker or "unknown")
+
+    @property
+    def has_checksum(self) -> bool:
+        """True when the line carried a ``*hh`` suffix at all."""
+        return self.checksum is not None
+
+    @property
+    def status(self) -> str:
+        """``ok``, ``bad checksum`` or ``unchecked`` for rendering."""
+        if self.checksum is None:
+            return "unchecked"
+        return "ok" if self.checksum_ok else "bad checksum"
+
+    def field(self, index: int) -> str:
+        """Field ``index`` or an empty string when the sentence is shorter."""
+        return self.fields[index] if index < len(self.fields) else ""
+
+
+def parse_sentence(line: str) -> Sentence | None:
+    """Frame one log line, or return ``None`` when it is not NMEA.
+
+    Anything before the first ``$`` or ``!`` is discarded, which covers loggers
+    that prefix each sentence with a wall-clock timestamp.  A missing checksum is
+    not fatal: the sentence is returned with ``checksum`` set to ``None`` so a
+    caller can tell "not verifiable" from "verifiably wrong".
+    """
+    text = line.strip(" \t\r\n\x00")
+    if not text:
+        return None
+    starts = [index for index in (text.find("$"), text.find("!")) if index >= 0]
+    if not starts:
+        return None
+    text = text[min(starts) :].strip()
+    if len(text) > MAX_SENTENCE_LENGTH or _CONTROL.search(text):
+        return None
+    sentinel = text[0]
+    body, star, trailer = text[1:].partition("*")
+    if not body or sentinel not in "$!":
+        return None
+    computed = checksum(body)
+    value: int | None = None
+    if star:
+        digits = trailer[:2]
+        if len(digits) == 2 and all(char in _HEX for char in digits):
+            value = int(digits, 16)
+    talker, identifier, fields = split_address(body)
+    if not identifier:
+        return None
+    return Sentence(
+        raw=text,
+        address=body.partition(",")[0].upper(),
+        talker=talker,
+        identifier=identifier,
+        fields=fields,
+        checksum=value,
+        checksum_ok=value is not None and value == computed,
+    )
+
+
+def iter_sentences(lines: Iterable[str]) -> Iterator[Sentence]:
+    """Yield every sentence that frames correctly, skipping everything else."""
+    for line in lines:
+        sentence = parse_sentence(line)
+        if sentence is not None:
+            yield sentence
+
+
+def parse_coordinate(value: str, hemisphere: str) -> float | None:
+    """Convert a NMEA ``ddmm.mmmm`` field to signed decimal degrees.
+
+    An empty field means the receiver has no position, so ``None`` comes back.
+    ``S`` and ``W`` negate the result.  A field whose minutes exceed 60 is
+    corrupt rather than empty, and raises :class:`ValueError` so a caller can
+    count it instead of silently plotting a point in the wrong place.
+
+    >>> parse_coordinate("2241.59801", "S")
+    -22.69330016666667
+    >>> parse_coordinate("", "") is None
+    True
+    """
+    if not value or not hemisphere:
+        return None
+    hem = hemisphere.strip().upper()
+    if hem not in {"N", "S", "E", "W"}:
+        raise ValueError(f"bad hemisphere {hemisphere!r}")
+    if hem in {"E", "W"} and len(value.split(".")[0]) > 5:
+        raise ValueError(f"bad longitude field {value!r}")
+    try:
+        raw = float(value)
+    except ValueError:
+        return None
+    if raw < 0:
+        raise ValueError(f"bad coordinate field {value!r}")
+    degrees = int(raw // 100)
+    minutes = raw - degrees * 100.0
+    if minutes >= 60.0:
+        raise ValueError(f"minutes out of range in {value!r}")
+    decimal = degrees + minutes / 60.0
+    return -decimal if hem in {"S", "W"} else decimal
+
+
