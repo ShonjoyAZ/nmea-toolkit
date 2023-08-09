@@ -247,3 +247,147 @@ def parse_coordinate(value: str, hemisphere: str) -> float | None:
     return -decimal if hem in {"S", "W"} else decimal
 
 
+def _text(fields: tuple[str, ...], index: int) -> str:
+    """Field ``index`` of ``fields``, or ``""`` when absent."""
+    return fields[index] if index < len(fields) else ""
+
+
+def _float(fields: tuple[str, ...], index: int) -> float | None:
+    """Parse a float field, returning ``None`` for empty or unparseable text."""
+    value = _text(fields, index).strip()
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _int(fields: tuple[str, ...], index: int) -> int | None:
+    """Parse an integer field, tolerating a trailing ``.0``."""
+    value = _float(fields, index)
+    return None if value is None else int(value)
+
+
+def _time(fields: tuple[str, ...], index: int) -> dt.time | None:
+    """Parse ``hhmmss.ss`` UTC into a :class:`datetime.time`."""
+    value = _text(fields, index).strip()
+    if not value:
+        return None
+    whole, _, fraction = value.partition(".")
+    if not whole.isdigit() or len(whole) < 4:
+        return None
+    hours, minutes = int(whole[:2]), int(whole[2:4])
+    seconds = int(whole[4:6]) if len(whole) >= 6 else 0
+    micro = 0
+    if fraction:
+        digits = (fraction + "000000")[:6]
+        if digits.isdigit():
+            micro = int(digits)
+    if hours > 23 or minutes > 59 or seconds > 60:
+        return None
+    return dt.time(hours, minutes, min(seconds, 59), micro)
+
+
+def _date(fields: tuple[str, ...], index: int) -> dt.date | None:
+    """Parse ``ddmmyy`` UTC into a :class:`datetime.date`, century resolved."""
+    value = _text(fields, index).strip()
+    if len(value) != 6 or not value.isdigit():
+        return None
+    day, month, year = int(value[:2]), int(value[2:4]), int(value[4:])
+    full_year = 1900 + year if year >= 80 else 2000 + year
+    try:
+        return dt.date(full_year, month, day)
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class GGA:
+    """Fix data: ``$--GGA``.
+
+    Empty ``lat``/``lon`` is how a receiver says "no position", and
+    ``fix_quality`` 0 says the same thing in the fix field.
+    """
+
+    time: dt.time | None
+    lat: float | None
+    lon: float | None
+    fix_quality: int
+    num_sats: int
+    hdop: float | None
+    altitude: float | None
+    geoid_separation: float | None
+    station_id: str = ""
+    talker: str = ""
+
+    @property
+    def has_fix(self) -> bool:
+        """True when the receiver reports a usable position."""
+        return self.fix_quality > 0 and self.lat is not None and self.lon is not None
+
+    @property
+    def seconds_of_day(self) -> float | None:
+        """UTC seconds since midnight, or ``None`` when the time was absent."""
+        return None if self.time is None else seconds_of_day(self.time)
+
+
+@dataclass(frozen=True, slots=True)
+class RMC:
+    """Recommended minimum data: ``$--RMC``.
+
+    ``status`` is ``A`` (valid) or ``V`` (void).  ``mode`` is the NMEA 2.3+
+    navigation mode: ``N`` no fix, ``A`` autonomous, ``D`` differential,
+    ``P`` precise, ``R`` RTK fixed, ``F`` RTK float, ``E`` estimated.
+    """
+
+    time: dt.time | None
+    status: str
+    lat: float | None
+    lon: float | None
+    speed_kn: float | None
+    course: float | None
+    date: dt.date | None
+    mode: str = ""
+    talker: str = ""
+
+    @property
+    def is_valid(self) -> bool:
+        """True when the RMC status field is ``A``."""
+        return self.status.upper() == "A"
+
+    @property
+    def seconds_of_day(self) -> float | None:
+        """UTC seconds since midnight, or ``None`` when the time was absent."""
+        return None if self.time is None else seconds_of_day(self.time)
+
+    @property
+    def timestamp(self) -> dt.datetime | None:
+        """Combined UTC date and time, when both fields were present."""
+        if self.date is None or self.time is None:
+            return None
+        return dt.datetime.combine(self.date, self.time)
+
+
+@dataclass(frozen=True, slots=True)
+class GSA:
+    """DOP and active satellites: ``$--GSA``.
+
+    ``fix_type`` is 1 (no fix), 2 (2D) or 3 (3D).
+    """
+
+    mode: str
+    fix_type: int
+    satellites: tuple[int, ...]
+    pdop: float | None
+    hdop: float | None
+    vdop: float | None
+    system_id: int | None = None
+    talker: str = ""
+
+    @property
+    def is_3d(self) -> bool:
+        """True when the receiver reports a 3D fix."""
+        return self.fix_type == 3
+
+
