@@ -523,3 +523,152 @@ def decode_rmc(sentence: Sentence) -> RMC | None:
     )
 
 
+def decode_gsa(sentence: Sentence) -> GSA | None:
+    """Decode a GSA sentence; ``None`` when it is too short to be one."""
+    fields = sentence.fields
+    if len(fields) < 3:
+        return None
+    satellites: list[int] = []
+    for index in range(2, 14):
+        prn = _int(fields, index)
+        if prn:
+            satellites.append(prn)
+    return GSA(
+        mode=_text(fields, 0).strip().upper(),
+        fix_type=_int(fields, 1) or 1,
+        satellites=tuple(satellites),
+        pdop=_float(fields, 14),
+        hdop=_float(fields, 15),
+        vdop=_float(fields, 16),
+        system_id=_int(fields, 17),
+        talker=sentence.talker,
+    )
+
+
+def decode_gsv(sentence: Sentence) -> GSV | None:
+    """Decode a GSV sentence; ``None`` when it is too short to be one."""
+    fields = sentence.fields
+    if len(fields) < 3:
+        return None
+    satellites: list[Satellite] = []
+    for slot in range(4):
+        base = 3 + slot * 4
+        prn = _int(fields, base)
+        if not prn:
+            continue
+        satellites.append(
+            Satellite(
+                prn=prn,
+                elevation=_int(fields, base + 1),
+                azimuth=_int(fields, base + 2),
+                snr=_int(fields, base + 3),
+            )
+        )
+    signal = _int(fields, 19)
+    return GSV(
+        talker=sentence.talker,
+        num_messages=_int(fields, 0) or 1,
+        msg_num=_int(fields, 1) or 1,
+        sats_in_view=_int(fields, 2) or 0,
+        satellites=tuple(satellites),
+        signal_id=signal,
+    )
+
+
+def decode_vtg(sentence: Sentence) -> VTG | None:
+    """Decode a VTG sentence; ``None`` when it is too short to be one."""
+    fields = sentence.fields
+    if len(fields) < 3:
+        return None
+    return VTG(
+        course=_float(fields, 0),
+        speed_kn=_float(fields, 4),
+        speed_kmh=_float(fields, 6),
+        mode=_text(fields, 8).strip().upper(),
+        talker=sentence.talker,
+    )
+
+
+def decode_zda(sentence: Sentence) -> ZDA | None:
+    """Decode a ZDA sentence; ``None`` when the date fields are unusable."""
+    fields = sentence.fields
+    if len(fields) < 4:
+        return None
+    day, month, year = (_int(fields, 1), _int(fields, 2), _int(fields, 3))
+    date: dt.date | None = None
+    if day and month and year:
+        try:
+            date = dt.date(year, month, day)
+        except ValueError:
+            date = None
+    return ZDA(
+        time=_time(fields, 0),
+        date=date,
+        local_hour_offset=_int(fields, 4),
+        local_minute_offset=_int(fields, 5),
+        talker=sentence.talker,
+    )
+
+
+def decode_gll(sentence: Sentence) -> GLL | None:
+    """Decode a GLL sentence; ``None`` when it is too short to be one."""
+    fields = sentence.fields
+    if len(fields) < 6:
+        return None
+    lat = parse_coordinate(_text(fields, 0), _text(fields, 1)) if _text(fields, 0) else None
+    lon = parse_coordinate(_text(fields, 2), _text(fields, 3)) if _text(fields, 2) else None
+    return GLL(
+        lat=lat,
+        lon=lon,
+        time=_time(fields, 4),
+        status=_text(fields, 5).strip().upper(),
+        mode=_text(fields, 6).strip().upper(),
+        talker=sentence.talker,
+    )
+
+
+_DECODERS = {
+    "GGA": decode_gga,
+    "RMC": decode_rmc,
+    "GSA": decode_gsa,
+    "GSV": decode_gsv,
+    "VTG": decode_vtg,
+    "ZDA": decode_zda,
+    "GLL": decode_gll,
+}
+
+
+def decode(sentence: Sentence) -> Decoded | None:
+    """Decode ``sentence`` according to its identifier.
+
+    Sentences with a failed checksum are decoded anyway; the caller decides
+    whether to trust them.  Identifiers this toolkit does not interpret (``GNS``,
+    ``TXT``, vendor sentences) return ``None``.
+    """
+    decoder = _DECODERS.get(sentence.identifier)
+    if decoder is None:
+        return None
+    return decoder(sentence)
+
+
+def elapsed_seconds(times: Iterable[float | None]) -> list[float | None]:
+    """Unwrap seconds-of-day into a monotonic series, handling midnight.
+
+    A receiver that logs across 00:00 UTC reports times that jump backwards.
+    Each backwards step larger than twelve hours is treated as a date roll-over
+    and adds 86 400 s, so gap detection does not invent a 24-hour hole.
+    """
+    result: list[float | None] = []
+    offset = 0.0
+    previous: float | None = None
+    for value in times:
+        if value is None:
+            result.append(None)
+            continue
+        current = value + offset
+        if previous is not None and current < previous - 43_200.0:
+            offset += 86_400.0
+            current = value + offset
+        result.append(current)
+        previous = current
+    return result
