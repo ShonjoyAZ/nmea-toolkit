@@ -391,3 +391,135 @@ class GSA:
         return self.fix_type == 3
 
 
+@dataclass(frozen=True, slots=True)
+class Satellite:
+    """One satellite as reported in a GSV block."""
+
+    prn: int
+    elevation: int | None
+    azimuth: int | None
+    snr: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class GSV:
+    """Satellites in view: ``$--GSV``.
+
+    A constellation is spread over ``num_messages`` GSV sentences, each carrying
+    up to four satellites, so ``msg_num`` and ``num_messages`` are what makes a
+    block of GSV lines into one snapshot.
+    """
+
+    talker: str
+    num_messages: int
+    msg_num: int
+    sats_in_view: int
+    satellites: tuple[Satellite, ...]
+    signal_id: int | None = None
+
+    @property
+    def payload_count(self) -> int:
+        """Number of satellites actually described in this sentence."""
+        return len(self.satellites)
+
+
+@dataclass(frozen=True, slots=True)
+class VTG:
+    """Course and speed over ground: ``$--VTG``."""
+
+    course: float | None
+    speed_kn: float | None
+    speed_kmh: float | None
+    mode: str = ""
+    talker: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ZDA:
+    """UTC date and time plus the receiver's local zone offset: ``$--ZDA``."""
+
+    time: dt.time | None
+    date: dt.date | None
+    local_hour_offset: int | None
+    local_minute_offset: int | None
+    talker: str = ""
+
+    @property
+    def timestamp(self) -> dt.datetime | None:
+        """Combined UTC date and time, when both fields were present."""
+        if self.date is None or self.time is None:
+            return None
+        return dt.datetime.combine(self.date, self.time)
+
+
+@dataclass(frozen=True, slots=True)
+class GLL:
+    """Geographic position, latitude/longitude: ``$--GLL``."""
+
+    lat: float | None
+    lon: float | None
+    time: dt.time | None
+    status: str
+    mode: str = ""
+    talker: str = ""
+
+    @property
+    def is_valid(self) -> bool:
+        """True when the status field is ``A``."""
+        return self.status.upper() == "A"
+
+
+Decoded = GGA | RMC | GSA | GSV | VTG | ZDA | GLL
+
+
+def seconds_of_day(value: dt.time) -> float:
+    """``value`` as seconds since midnight, keeping microseconds."""
+    return (
+        value.hour * 3600.0
+        + value.minute * 60.0
+        + value.second
+        + value.microsecond / 1_000_000.0
+    )
+
+
+def decode_gga(sentence: Sentence) -> GGA | None:
+    """Decode a GGA sentence; ``None`` when it is too short to be one."""
+    fields = sentence.fields
+    if len(fields) < 6:
+        return None
+    lat = parse_coordinate(_text(fields, 1), _text(fields, 2)) if _text(fields, 1) else None
+    lon = parse_coordinate(_text(fields, 3), _text(fields, 4)) if _text(fields, 3) else None
+    return GGA(
+        time=_time(fields, 0),
+        lat=lat,
+        lon=lon,
+        fix_quality=_int(fields, 5) or 0,
+        num_sats=_int(fields, 6) or 0,
+        hdop=_float(fields, 7),
+        altitude=_float(fields, 8),
+        geoid_separation=_float(fields, 10),
+        station_id=_text(fields, 13).strip(),
+        talker=sentence.talker,
+    )
+
+
+def decode_rmc(sentence: Sentence) -> RMC | None:
+    """Decode an RMC sentence; ``None`` when it is too short to be one."""
+    fields = sentence.fields
+    if len(fields) < 7:
+        return None
+    lat = parse_coordinate(_text(fields, 2), _text(fields, 3)) if _text(fields, 2) else None
+    lon = parse_coordinate(_text(fields, 4), _text(fields, 5)) if _text(fields, 4) else None
+    return RMC(
+        time=_time(fields, 0),
+        status=_text(fields, 1).strip().upper(),
+        lat=lat,
+        lon=lon,
+        speed_kn=_float(fields, 6),
+        course=_float(fields, 7),
+        date=_date(fields, 8),
+        mode=_text(fields, 11).strip().upper(),
+        talker=sentence.talker,
+    )
+
+
