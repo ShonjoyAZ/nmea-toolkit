@@ -81,3 +81,158 @@ class SplitAddressTests(unittest.TestCase):
         self.assertEqual(split_address("GPGLL"), ("GP", "GLL", ()))
 
 
+class ParseSentenceTests(unittest.TestCase):
+    def test_valid_sentence(self) -> None:
+        sentence = parse_sentence(GGA_LINE)
+        assert sentence is not None
+        self.assertEqual(sentence.talker, "GN")
+        self.assertEqual(sentence.identifier, "GGA")
+        self.assertTrue(sentence.checksum_ok)
+        self.assertEqual(sentence.status, "ok")
+        self.assertEqual(sentence.talker_name, "GNSS")
+        self.assertEqual(len(sentence.fields), 14)
+
+    def test_trailing_carriage_return_is_stripped(self) -> None:
+        sentence = parse_sentence(GGA_LINE + "\r")
+        assert sentence is not None
+        self.assertTrue(sentence.checksum_ok)
+        self.assertEqual(sentence.raw, GGA_LINE)
+
+    def test_logger_timestamp_prefix_is_discarded(self) -> None:
+        sentence = parse_sentence("2024-05-11T08:15:00Z " + GGA_LINE)
+        assert sentence is not None
+        self.assertTrue(sentence.checksum_ok)
+
+    def test_bad_checksum_is_reported_not_hidden(self) -> None:
+        sentence = parse_sentence(GGA_LINE[:-2] + "00")
+        assert sentence is not None
+        self.assertFalse(sentence.checksum_ok)
+        self.assertEqual(sentence.status, "bad checksum")
+
+    def test_missing_checksum_is_unchecked(self) -> None:
+        sentence = parse_sentence(GGA_LINE.split("*")[0])
+        assert sentence is not None
+        self.assertIsNone(sentence.checksum)
+        self.assertFalse(sentence.has_checksum)
+        self.assertEqual(sentence.status, "unchecked")
+
+    def test_blank_and_noise_lines_are_rejected(self) -> None:
+        for line in ("", "   ", "\r", "# a log comment", "u-blox ZED-F9P SW 1.32", "$"):
+            self.assertIsNone(parse_sentence(line), line)
+
+    def test_vendor_sentence_is_flagged_proprietary(self) -> None:
+        sentence = parse_sentence(build_sentence("PGRME,1.5,M,2.0,M,2.5,M"))
+        assert sentence is not None
+        self.assertTrue(sentence.is_proprietary)
+        self.assertEqual(sentence.identifier, "GRME")
+
+    def test_control_characters_reject_the_line(self) -> None:
+        self.assertIsNone(parse_sentence("$GPGGA,0815\x0100.00*3F"))
+
+    def test_over_long_line_is_rejected(self) -> None:
+        self.assertIsNone(parse_sentence("$" + "G" * 400))
+
+    def test_field_helper_is_safe_past_the_end(self) -> None:
+        sentence = parse_sentence(build_sentence("GPGLL,1,2"))
+        assert sentence is not None
+        self.assertEqual(sentence.field(1), "2")
+        self.assertEqual(sentence.field(9), "")
+
+    def test_iter_sentences_skips_junk(self) -> None:
+        lines = ["banner", "", GGA_LINE, "noise"]
+        found = list(iter_sentences(lines))
+        self.assertEqual(len(found), 1)
+        self.assertIsInstance(found[0], Sentence)
+
+
+class CoordinateTests(unittest.TestCase):
+    def test_northern_eastern(self) -> None:
+        self.assertAlmostEqual(parse_coordinate("4916.45", "N"), 49.2741666667, places=6)
+        self.assertAlmostEqual(parse_coordinate("12311.12", "E"), 123.1853333333, places=6)
+
+    def test_southern_western_are_negative(self) -> None:
+        self.assertAlmostEqual(parse_coordinate("2241.59800", "S"), -22.6933, places=4)
+        self.assertAlmostEqual(parse_coordinate("11747.29800", "W"), -117.7883, places=4)
+
+    def test_empty_field_means_no_fix(self) -> None:
+        self.assertIsNone(parse_coordinate("", "S"))
+        self.assertIsNone(parse_coordinate("2241.59800", ""))
+
+    def test_unparseable_text_returns_none(self) -> None:
+        self.assertIsNone(parse_coordinate("abc", "N"))
+
+    def test_bad_hemisphere_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_coordinate("2241.59800", "Q")
+
+    def test_minutes_out_of_range_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_coordinate("2275.00000", "S")
+
+    def test_impossible_longitude_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_coordinate("117475.00000", "E")
+
+
+class GgaTests(unittest.TestCase):
+    def test_decode_clean_fix(self) -> None:
+        gga = decode_one(GGA_LINE)
+        self.assertIsInstance(gga, GGA)
+        assert isinstance(gga, GGA)
+        self.assertEqual(gga.time, dt.time(8, 15, 0))
+        self.assertAlmostEqual(gga.lat or 0.0, -22.6933, places=4)
+        self.assertAlmostEqual(gga.lon or 0.0, 117.7883, places=4)
+        self.assertEqual(gga.fix_quality, 4)
+        self.assertEqual(gga.num_sats, 32)
+        self.assertAlmostEqual(gga.hdop or 0.0, 0.68)
+        self.assertAlmostEqual(gga.altitude or 0.0, 712.401)
+        self.assertAlmostEqual(gga.geoid_separation or 0.0, 32.118)
+        self.assertEqual(gga.station_id, "0042")
+        self.assertTrue(gga.has_fix)
+        self.assertAlmostEqual(gga.seconds_of_day or 0.0, 29700.0)
+
+    def test_no_fix_has_no_position(self) -> None:
+        gga = decode_one("$GNGGA,081500.00,,,,,0,00,99.99,,,,,,*74")
+        assert isinstance(gga, GGA)
+        self.assertIsNone(gga.lat)
+        self.assertIsNone(gga.lon)
+        self.assertEqual(gga.fix_quality, 0)
+        self.assertFalse(gga.has_fix)
+
+    def test_short_sentence_is_not_decoded(self) -> None:
+        sentence = parse_sentence(build_sentence("GPGGA,1,2"))
+        assert sentence is not None
+        self.assertIsNone(decode(sentence))
+
+
+class RmcTests(unittest.TestCase):
+    def test_active_status(self) -> None:
+        rmc = decode_one("$GNRMC,081500.00,A,2241.59800,S,11747.29800,E,3.33,187.60,110524,0.8,E,R,S*50")
+        assert isinstance(rmc, RMC)
+        self.assertTrue(rmc.is_valid)
+        self.assertEqual(rmc.status, "A")
+        self.assertEqual(rmc.mode, "R")
+        self.assertAlmostEqual(rmc.speed_kn or 0.0, 3.33)
+        self.assertAlmostEqual(rmc.course or 0.0, 187.60)
+        self.assertEqual(rmc.date, dt.date(2024, 5, 11))
+        self.assertEqual(rmc.timestamp, dt.datetime(2024, 5, 11, 8, 15, 0))
+
+    def test_void_status_is_not_valid(self) -> None:
+        rmc = decode_one("$GNRMC,081500.00,V,,,,,0.00,0.00,110524,,N,V*3A")
+        assert isinstance(rmc, RMC)
+        self.assertFalse(rmc.is_valid)
+        self.assertIsNone(rmc.lat)
+        # The date and time are still present; only the position is void.
+        self.assertIsNotNone(rmc.timestamp)
+
+    def test_two_digit_year_century_rule(self) -> None:
+        rmc = decode_one(build_sentence("GPRMC,120000.00,A,4916.45,N,12311.12,W,0.00,0.00,010199,0.0,E,A,S"))
+        assert isinstance(rmc, RMC)
+        self.assertEqual(rmc.date, dt.date(1999, 1, 1))
+
+    def test_unparseable_date_is_none(self) -> None:
+        rmc = decode_one(build_sentence("GPRMC,120000.00,A,4916.45,N,12311.12,W,0.00,0.00,311399,0.0,E,A,S"))
+        assert isinstance(rmc, RMC)
+        self.assertIsNone(rmc.date)
+
+
