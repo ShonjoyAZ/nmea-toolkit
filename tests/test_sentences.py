@@ -236,3 +236,86 @@ class RmcTests(unittest.TestCase):
         self.assertIsNone(rmc.date)
 
 
+class GsaTests(unittest.TestCase):
+    def test_multi_constellation_active_set(self) -> None:
+        gsa = decode_one("$GPGSA,A,3,05,12,15,18,24,29,31,02,06,09,17,,0.95,0.68,0.66,1*12")
+        assert isinstance(gsa, GSA)
+        self.assertEqual(gsa.mode, "A")
+        self.assertEqual(gsa.fix_type, 3)
+        self.assertTrue(gsa.is_3d)
+        self.assertEqual(gsa.satellites, (5, 12, 15, 18, 24, 29, 31, 2, 6, 9, 17))
+        self.assertAlmostEqual(gsa.hdop or 0.0, 0.68)
+        self.assertAlmostEqual(gsa.vdop or 0.0, 0.66)
+        self.assertEqual(gsa.system_id, 1)
+
+    def test_no_fix_gsa(self) -> None:
+        gsa = decode_one("$GNGSA,A,1,,,,,,,,,,,,,99.99,99.99,99.99,1*33")
+        assert isinstance(gsa, GSA)
+        self.assertEqual(gsa.fix_type, 1)
+        self.assertEqual(gsa.satellites, ())
+        self.assertAlmostEqual(gsa.pdop or 0.0, 99.99)
+
+
+class GsvTests(unittest.TestCase):
+    def test_four_satellite_block(self) -> None:
+        gsv = decode_one("$GPGSV,3,1,11,05,42,081,45,12,31,132,44,15,20,300,38,18,11,210,29,1*63")
+        assert isinstance(gsv, GSV)
+        self.assertEqual(gsv.talker, "GP")
+        self.assertEqual(gsv.num_messages, 3)
+        self.assertEqual(gsv.msg_num, 1)
+        self.assertEqual(gsv.sats_in_view, 11)
+        self.assertEqual(gsv.payload_count, 4)
+        self.assertEqual(gsv.signal_id, 1)
+        self.assertEqual(gsv.satellites[0], Satellite(prn=5, elevation=42, azimuth=81, snr=45))
+        self.assertEqual(gsv.satellites[3].snr, 29)
+
+    def test_partial_block_and_missing_snr(self) -> None:
+        gsv = decode_one("$GPGSV,1,1,04,05,42,081,45,12,31,132,44,15,20,300,38,18,11,210,,1*6E")
+        assert isinstance(gsv, GSV)
+        self.assertEqual(gsv.payload_count, 4)
+        self.assertIsNone(gsv.satellites[3].snr)
+
+    def test_short_block(self) -> None:
+        gsv = decode_one(build_sentence("GPGSV,1,1,02,05,42,081,45"))
+        assert isinstance(gsv, GSV)
+        self.assertEqual(gsv.payload_count, 1)
+
+
+class VtgZdaGllTests(unittest.TestCase):
+    def test_vtg(self) -> None:
+        vtg = decode_one("$GNVTG,187.60,T,,M,6.48,N,12.00,K,A*12")
+        assert isinstance(vtg, VTG)
+        self.assertAlmostEqual(vtg.course or 0.0, 187.60)
+        self.assertAlmostEqual(vtg.speed_kn or 0.0, 6.48)
+        self.assertAlmostEqual(vtg.speed_kmh or 0.0, 12.00)
+        self.assertEqual(vtg.mode, "A")
+
+    def test_zda(self) -> None:
+        zda = decode_one("$GNZDA,081500.00,11,05,2024,00,00*75")
+        assert isinstance(zda, ZDA)
+        self.assertEqual(zda.time, dt.time(8, 15, 0))
+        self.assertEqual(zda.date, dt.date(2024, 5, 11))
+        self.assertEqual(zda.local_hour_offset, 0)
+        self.assertEqual(zda.timestamp, dt.datetime(2024, 5, 11, 8, 15, 0))
+
+    def test_zda_rejects_impossible_date(self) -> None:
+        zda = decode_one(build_sentence("GNZDA,081500.00,31,02,2024,00,00"))
+        assert isinstance(zda, ZDA)
+        self.assertIsNone(zda.date)
+        self.assertIsNone(zda.timestamp)
+
+    def test_gll(self) -> None:
+        gll = decode_one("$GPGLL,2241.59800,S,11747.29800,E,081500.00,A,A*73")
+        assert isinstance(gll, GLL)
+        self.assertAlmostEqual(gll.lat or 0.0, -22.6933, places=4)
+        self.assertTrue(gll.is_valid)
+        self.assertEqual(gll.mode, "A")
+
+
+class DispatchTests(unittest.TestCase):
+    def test_unsupported_identifier_returns_none(self) -> None:
+        sentence = parse_sentence(build_sentence("GNTXT,01,01,02,u-blox ag - www.u-blox.com"))
+        assert sentence is not None
+        self.assertIsNone(decode(sentence))
+
+
