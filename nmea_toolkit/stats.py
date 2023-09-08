@@ -101,3 +101,34 @@ class SnrStats:
         return 0.0 if self.count == 0 else self.weak_count / self.count
 
 
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """Headline numbers for a whole log, independent of rendering."""
+
+    sentences: int
+    decoded: int
+    invalid_checksums: int
+    unchecked: int
+    non_nmea_lines: int
+    by_kind: dict[str, int] = field(default_factory=dict)
+    by_talker: dict[str, int] = field(default_factory=dict)
+
+
+def sentence_counts(sentences: Iterable[Sentence]) -> dict[str, int]:
+    """Count sentences by identifier, most frequent first.
+
+    >>> from nmea_toolkit.sentences import parse_sentence
+    >>> lines = ["$GPGGA,1,2,3,4,5,6,7,8,9,10,11,12,13,14", "$GPRMC,1,2,3,4,5,6,7"]
+    >>> list(sentence_counts(parse_sentence(line) for line in lines).items())
+    [('GGA', 1), ('RMC', 1)]
+    """
+    counter = Counter(sentence.identifier for sentence in sentences)
+    return dict(counter.most_common())
+
+
+def talker_counts(sentences: Iterable[Sentence]) -> dict[str, int]:
+    """Count sentences by talker, most frequent first."""
+    counter = Counter(sentence.talker or "??" for sentence in sentences)
+    return dict(counter.most_common())
+
+
