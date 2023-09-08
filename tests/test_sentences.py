@@ -319,3 +319,54 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(decode(sentence))
 
 
+class ElapsedSecondsTests(unittest.TestCase):
+    def test_monotonic_series_is_unchanged(self) -> None:
+        self.assertEqual(elapsed_seconds([10.0, 11.0, 12.5]), [10.0, 11.0, 12.5])
+
+    def test_midnight_rollover_adds_a_day(self) -> None:
+        result = elapsed_seconds([86_399.0, 0.5, 1.5])
+        self.assertEqual(result, [86_399.0, 86_400.5, 86_401.5])
+
+    def test_none_values_pass_through(self) -> None:
+        self.assertEqual(elapsed_seconds([None, 5.0]), [None, 5.0])
+
+
+class FixtureDecodeTests(unittest.TestCase):
+    def test_clean_fixture_has_every_sentence_type(self) -> None:
+        decoded = decoded_of("clean_fix.nmea")
+        kinds = {type(item).__name__ for item in decoded}
+        self.assertEqual(kinds, {"GGA", "RMC", "GSA", "GSV", "VTG", "ZDA"})
+
+    def test_no_fix_fixture_has_no_positions(self) -> None:
+        fixes = [item for item in decoded_of("no_fix.nmea") if isinstance(item, GGA)]
+        self.assertEqual(len(fixes), 4)
+        self.assertFalse(any(fix.has_fix for fix in fixes))
+
+    def test_southern_fixture_is_negative_latitude(self) -> None:
+        fixes = [item for item in decoded_of("southern_hemisphere.nmea") if isinstance(item, GGA)]
+        self.assertTrue(fixes)
+        self.assertTrue(all((fix.lat or 0.0) < 0 for fix in fixes))
+        self.assertTrue(all((fix.lon or 0.0) > 0 for fix in fixes))
+
+    def test_bad_checksum_fixture_marks_three_sentences(self) -> None:
+        sentences = sentences_of("bad_checksum.nmea")
+        bad = [item for item in sentences if item.has_checksum and not item.checksum_ok]
+        unchecked = [item for item in sentences if not item.has_checksum]
+        self.assertEqual(len(bad), 3)
+        self.assertEqual(len(unchecked), 1)
+
+    def test_mixed_vendor_fixture_frames_only_nmea(self) -> None:
+        lines = lines_of("mixed_vendor.nmea")
+        sentences = sentences_of("mixed_vendor.nmea")
+        self.assertLess(len(sentences), len(lines))
+        self.assertTrue(any(item.is_proprietary for item in sentences))
+
+    def test_jitter_fixture_is_one_hertz(self) -> None:
+        fixes = [item for item in decoded_of("jitter_stationary.nmea") if isinstance(item, GGA)]
+        times = [fix.seconds_of_day for fix in fixes]
+        self.assertEqual(len(fixes), 35)
+        self.assertEqual(times[1] - times[0], 1.0)  # type: ignore[operator]
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
