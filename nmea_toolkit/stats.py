@@ -205,3 +205,42 @@ def snr_distribution(blocks: Iterable[GSV]) -> dict[str, SnrStats]:
     return result
 
 
+def satellites_over_time(fixes: Iterable[GGA]) -> list[tuple[float | None, int]]:
+    """``(seconds of day, satellites used)`` for each epoch, in log order."""
+    return [(fix.seconds_of_day, fix.num_sats) for fix in fixes]
+
+
+def sats_by_constellation(blocks: Iterable[GSV]) -> dict[str, int]:
+    """Highest satellites-in-view reported per talker, in first-seen order.
+
+    GSV splits a constellation across several sentences that all repeat the same
+    ``sats_in_view``; taking the maximum avoids double counting.
+
+    >>> from nmea_toolkit.sentences import decode, parse_sentence
+    >>> a = decode(parse_sentence("$GPGSV,3,1,11,05,42,081,45,12,31,132,44,15,20,300,30,18,11,210,25"))
+    >>> b = decode(parse_sentence("$GPGSV,3,3,11,24,05,055,21"))
+    >>> sats_by_constellation([a, b])
+    {'GP': 11}
+    """
+    result: dict[str, int] = {}
+    for block in blocks:
+        name = block.talker or "??"
+        result[name] = max(result.get(name, 0), block.sats_in_view)
+    return result
+
+
+def build_summary(sentences: Sequence[Sentence], *, non_nmea_lines: int = 0) -> Summary:
+    """Count frames, checksum verdicts and the sentence/talker mix in one pass.
+
+    ``non_nmea_lines`` is the number of raw lines the framer rejected, which only
+    the caller knows because it holds the unframed input.
+    """
+    return Summary(
+        sentences=len(sentences),
+        decoded=sum(1 for sentence in sentences if decode(sentence) is not None),
+        invalid_checksums=sum(1 for sentence in sentences if sentence.has_checksum and not sentence.checksum_ok),
+        unchecked=sum(1 for sentence in sentences if not sentence.has_checksum),
+        non_nmea_lines=non_nmea_lines,
+        by_kind=sentence_counts(sentences),
+        by_talker=talker_counts(sentences),
+    )
