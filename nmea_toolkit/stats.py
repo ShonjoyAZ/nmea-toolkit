@@ -132,3 +132,76 @@ def talker_counts(sentences: Iterable[Sentence]) -> dict[str, int]:
     return dict(counter.most_common())
 
 
+def fix_distribution(fixes: Iterable[GGA]) -> dict[int, int]:
+    """Count epochs per GGA fix-quality code, in code order.
+
+    >>> from nmea_toolkit.sentences import decode, parse_sentence
+    >>> fixes = [decode(parse_sentence("$GNGGA,0,2241.0,S,11747.0,E,4,18,0.7,700,M,30,M,,"))]
+    >>> fix_distribution(fixes)
+    {4: 1}
+    """
+    counter = Counter(fix.fix_quality for fix in fixes)
+    return dict(sorted(counter.items()))
+
+
+def time_to_first_fix(fixes: Sequence[GGA]) -> float | None:
+    """Seconds from the first timestamped epoch to the first usable fix.
+
+    A log that opens with a no-fix epoch measures how long the receiver spent
+    acquiring; a log that opens with a good fix returns ``0.0``.  Without at
+    least two timestamps there is nothing to measure and ``None`` comes back.
+    """
+    first: float | None = None
+    for fix in fixes:
+        stamp = fix.seconds_of_day
+        if stamp is None:
+            continue
+        if first is None:
+            first = stamp
+        if fix.has_fix:
+            if first == stamp:
+                return 0.0
+            delta = stamp - first
+            if delta < 0:
+                delta += 86_400.0
+            return round(delta, 3)
+    return None
+
+
+def snr_distribution(blocks: Iterable[GSV]) -> dict[str, SnrStats]:
+    """Summarise SNR per constellation across every GSV sentence in the log.
+
+    Satellites without an SNR field (some receivers omit it while searching) are
+    excluded from the statistics but still counted by GSV's own satellite count.
+
+    >>> from nmea_toolkit.sentences import decode, parse_sentence
+    >>> gsv = decode(parse_sentence("$GPGSV,1,1,02,05,42,081,45,12,31,132,*7A"))
+    >>> snr_distribution([gsv])["GP"].count
+    1
+    """
+    samples: dict[str, list[int]] = {}
+    for block in blocks:
+        name = block.talker or "??"
+        bucket = samples.setdefault(name, [])
+        for satellite in block.satellites:
+            if satellite.snr is not None:
+                bucket.append(satellite.snr)
+    result: dict[str, SnrStats] = {}
+    for name, values in samples.items():
+        if not values:
+            continue
+        ordered = sorted(values)
+        result[name] = SnrStats(
+            constellation=name,
+            count=len(values),
+            minimum=ordered[0],
+            maximum=ordered[-1],
+            mean=round(sum(values) / len(values), 1),
+            median=round(percentile(values, 50), 1),
+            p10=round(percentile(values, 10), 1),
+            p90=round(percentile(values, 90), 1),
+            weak_count=sum(1 for value in values if value < WEAK_SNR_DB_HZ),
+        )
+    return result
+
+
