@@ -174,3 +174,28 @@ class SatellitesOverTimeTests(unittest.TestCase):
         self.assertEqual(series[1][1], 32)
 
 
+class SummaryTests(unittest.TestCase):
+    def test_summary_counts_and_mixes(self) -> None:
+        sentences = sentences_of("clean_fix.nmea")
+        summary = build_summary(sentences, non_nmea_lines=1)
+        self.assertEqual(summary.sentences, 102)
+        self.assertEqual(summary.decoded, 102)
+        self.assertEqual(summary.invalid_checksums, 0)
+        self.assertEqual(summary.unchecked, 0)
+        self.assertEqual(summary.non_nmea_lines, 1)
+        self.assertEqual(summary.by_kind["GGA"], 6)
+        self.assertIn("GN", summary.by_talker)
+
+    def test_summary_counts_bad_checksums(self) -> None:
+        summary = build_summary(sentences_of("bad_checksum.nmea"))
+        self.assertEqual(summary.invalid_checksums, 3)
+        self.assertEqual(summary.unchecked, 1)
+
+    def test_empty_summary(self) -> None:
+        summary = build_summary([])
+        self.assertEqual(summary.sentences, 0)
+        self.assertEqual(summary.by_kind, {})
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
