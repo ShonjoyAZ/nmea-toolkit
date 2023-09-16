@@ -118,3 +118,59 @@ class FirstFixTests(unittest.TestCase):
         self.assertAlmostEqual(time_to_first_fix(fixes) or 0.0, 3.0)
 
 
+class SnrTests(unittest.TestCase):
+    def test_known_values(self) -> None:
+        gsv = gsv_from("GPGSV,1,1,04,05,42,081,45,12,31,132,44,15,20,300,38,18,11,210,29,1")
+        stats = snr_distribution([gsv])["GP"]
+        self.assertEqual(stats.count, 4)
+        self.assertEqual(stats.minimum, 29)
+        self.assertEqual(stats.maximum, 45)
+        self.assertAlmostEqual(stats.mean, 39.0)
+        self.assertAlmostEqual(stats.median, 41.0)
+
+    def test_missing_snr_is_excluded(self) -> None:
+        gsv = gsv_from("GPGSV,1,1,02,05,42,081,45,12,31,132,")
+        stats = snr_distribution([gsv])["GP"]
+        self.assertEqual(stats.count, 1)
+        self.assertEqual(stats.minimum, 45)
+
+    def test_weak_share(self) -> None:
+        gsv = gsv_from("GPGSV,1,1,02,05,42,081,20,12,31,132,45")
+        stats = snr_distribution([gsv])["GP"]
+        self.assertEqual(stats.weak_count, 1)
+        self.assertAlmostEqual(stats.weak_share, 0.5)
+        self.assertLess(20, WEAK_SNR_DB_HZ)
+
+    def test_weak_share_of_empty_stats_is_zero(self) -> None:
+        stats = SnrStats("GP", 0, 0, 0, 0.0, 0.0, 0.0, 0.0)
+        self.assertEqual(stats.weak_share, 0.0)
+
+    def test_constellations_are_separate(self) -> None:
+        blocks = decoded_of("clean_fix.nmea")
+        stats = snr_distribution([item for item in blocks if isinstance(item, GSV)])
+        self.assertEqual(sorted(stats), ["GA", "GB", "GL", "GP"])
+        self.assertGreater(stats["GP"].count, stats["GB"].count)
+
+    def test_no_gsv_is_an_empty_mapping(self) -> None:
+        self.assertEqual(snr_distribution([]), {})
+
+    def test_sats_by_constellation_uses_maximum(self) -> None:
+        first = gsv_from("GPGSV,3,1,11,05,42,081,45,12,31,132,44,15,20,300,38,18,11,210,29")
+        third = gsv_from("GPGSV,3,3,11,24,05,055,21")
+        self.assertEqual(sats_by_constellation([first, third]), {"GP": 11})
+
+    def test_sats_by_constellation_of_fixture(self) -> None:
+        blocks = [item for item in decoded_of("clean_fix.nmea") if isinstance(item, GSV)]
+        found = sats_by_constellation(blocks)
+        self.assertEqual(found, {"GP": 11, "GL": 8, "GA": 7, "GB": 6})
+
+
+class SatellitesOverTimeTests(unittest.TestCase):
+    def test_series_pairs_time_with_count(self) -> None:
+        fixes = [item for item in decoded_of("clean_fix.nmea") if isinstance(item, GGA)]
+        series = satellites_over_time(fixes)
+        self.assertEqual(len(series), 6)
+        self.assertEqual(series[0], (29700.0, 32))
+        self.assertEqual(series[1][1], 32)
+
+
