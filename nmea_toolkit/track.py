@@ -130,3 +130,80 @@ def haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
 
 
+def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Initial great-circle course from point 1 to point 2, degrees clockwise.
+
+    >>> round(bearing(0.0, 0.0, 1.0, 0.0))
+    0
+    >>> round(bearing(0.0, 0.0, 0.0, 1.0))
+    90
+    """
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dlambda = math.radians(lon2 - lon1)
+    y = math.sin(dlambda) * math.cos(phi2)
+    x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dlambda)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """The move from ``points[index - 1]`` to ``points[index]``."""
+
+    index: int
+    distance_m: float
+    duration_s: float | None
+    speed_mps: float | None
+    bearing_deg: float
+
+    @property
+    def speed_kmh(self) -> float | None:
+        """Speed in km/h, or ``None`` when the timestamps were unusable."""
+        return None if self.speed_mps is None else self.speed_mps * 3.6
+
+    @property
+    def speed_kn(self) -> float | None:
+        """Speed in knots, or ``None`` when the timestamps were unusable."""
+        return None if self.speed_mps is None else self.speed_mps * 1.943844
+
+
+@dataclass(frozen=True, slots=True)
+class Gap:
+    """An interval between consecutive fixes longer than the threshold."""
+
+    start_index: int
+    end_index: int
+    start_s: float
+    end_s: float
+    duration_s: float
+    distance_m: float
+
+
+@dataclass(frozen=True, slots=True)
+class JitterWindow:
+    """A run of fixes that wanders without going anywhere."""
+
+    start_index: int
+    end_index: int
+    count: int
+    radius_m: float
+    path_m: float
+    rms_m: float
+    duration_s: float | None
+
+    @property
+    def wander_ratio(self) -> float:
+        """Path length divided by net displacement; high means pure noise."""
+        if self.radius_m <= 0:
+            return float("inf")
+        return self.path_m / self.radius_m
+
+
+@dataclass(frozen=True, slots=True)
+class Climb:
+    """Altitude change between consecutive fixes."""
+
+    index: int
+    altitude: float
+    delta_m: float | None
+
+
