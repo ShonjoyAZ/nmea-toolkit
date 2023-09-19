@@ -207,3 +207,62 @@ class Climb:
     delta_m: float | None
 
 
+def _timeline(points: Sequence[Point]) -> list[float | None]:
+    """Elapsed seconds for the points, unwrapped across midnight."""
+    return elapsed_seconds(point.time_s for point in points)
+
+
+def steps(points: Sequence[Point]) -> list[Step]:
+    """Derive one :class:`Step` per consecutive pair of points."""
+    times = _timeline(points)
+    result: list[Step] = []
+    for index in range(1, len(points)):
+        previous, current = points[index - 1], points[index]
+        distance = haversine(previous.lat, previous.lon, current.lat, current.lon)
+        start, end = times[index - 1], times[index]
+        duration: float | None = None
+        speed: float | None = None
+        if start is not None and end is not None:
+            duration = end - start
+            if duration > 0:
+                speed = distance / duration
+        result.append(
+            Step(
+                index=index,
+                distance_m=distance,
+                duration_s=duration,
+                speed_mps=speed,
+                bearing_deg=bearing(previous.lat, previous.lon, current.lat, current.lon),
+            )
+        )
+    return result
+
+
+def total_distance(points: Sequence[Point]) -> float:
+    """Sum of the straight-line distance between consecutive fixes, metres.
+
+    This is the path actually reported, so jitter inflates it the same way it
+    inflates an odometer derived from raw positions.
+    """
+    return sum(step.distance_m for step in steps(points))
+
+
+def speed_profile(points: Sequence[Point]) -> list[float | None]:
+    """Speed in km/h after each point, parallel to :func:`steps` output."""
+    return [step.speed_kmh for step in steps(points)]
+
+
+def climb_profile(points: Sequence[Point]) -> list[Climb]:
+    """Altitude and vertical change for every point that has an altitude."""
+    previous: float | None = None
+    result: list[Climb] = []
+    for index, point in enumerate(points):
+        if point.altitude is None:
+            previous = None
+            continue
+        delta = None if previous is None else point.altitude - previous
+        result.append(Climb(index=index, altitude=point.altitude, delta_m=delta))
+        previous = point.altitude
+    return result
+
+
