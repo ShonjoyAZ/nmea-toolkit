@@ -141,3 +141,101 @@ class StepTests(unittest.TestCase):
         self.assertEqual(total_distance([Point(lat=0.0, lon=0.0)]), 0.0)
 
 
+class ClimbTests(unittest.TestCase):
+    def test_climb_profile(self) -> None:
+        points = [
+            Point(lat=0.0, lon=0.0, altitude=700.0),
+            Point(lat=0.0, lon=0.0, altitude=705.5),
+            Point(lat=0.0, lon=0.0, altitude=None),
+            Point(lat=0.0, lon=0.0, altitude=704.0),
+        ]
+        profile = climb_profile(points)
+        self.assertEqual(len(profile), 3)
+        self.assertIsNone(profile[0].delta_m)
+        self.assertAlmostEqual(profile[1].delta_m or 0.0, 5.5)
+        self.assertIsNone(profile[2].delta_m)
+
+    def test_elevation_range(self) -> None:
+        points = [
+            Point(lat=0.0, lon=0.0, altitude=712.4),
+            Point(lat=0.0, lon=0.0, altitude=710.1),
+            Point(lat=0.0, lon=0.0),
+        ]
+        self.assertEqual(elevation_range(points), (710.1, 712.4))
+
+    def test_elevation_range_without_altitudes(self) -> None:
+        self.assertIsNone(elevation_range([Point(lat=0.0, lon=0.0)]))
+
+    def test_fixture_elevation_range(self) -> None:
+        low, high = elevation_range(gga_points("clean_fix.nmea")) or (0.0, 0.0)
+        self.assertAlmostEqual(high, 712.401, places=3)
+        self.assertLess(low, high)
+
+
+class GapTests(unittest.TestCase):
+    def test_gap_detected_when_interval_exceeds_threshold(self) -> None:
+        points = [
+            Point(lat=0.0, lon=0.0, time_s=0.0),
+            Point(lat=0.0, lon=0.001, time_s=1.0),
+            Point(lat=0.0, lon=0.002, time_s=14.0),
+        ]
+        gaps = find_gaps(points, 5.0)
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual((gaps[0].start_index, gaps[0].end_index), (1, 2))
+        self.assertEqual(gaps[0].duration_s, 13.0)
+        self.assertGreater(gaps[0].distance_m, 100.0)
+
+    def test_threshold_is_respected(self) -> None:
+        points = [Point(lat=0.0, lon=0.0, time_s=0.0), Point(lat=0.0, lon=0.001, time_s=3.0)]
+        self.assertEqual(find_gaps(points, 5.0), [])
+        self.assertEqual(len(find_gaps(points, 1.0)), 1)
+
+    def test_untimed_pairs_are_not_gaps(self) -> None:
+        points = [Point(lat=0.0, lon=0.0), Point(lat=0.0, lon=0.001)]
+        self.assertEqual(find_gaps(points, 0.1), [])
+
+    def test_midnight_crossing_is_not_a_gap(self) -> None:
+        points = [
+            Point(lat=0.0, lon=0.0, time_s=86_398.0),
+            Point(lat=0.0, lon=0.001, time_s=1.0),
+        ]
+        self.assertEqual(find_gaps(points, 5.0), [])
+
+    def test_fixture_gap_is_found(self) -> None:
+        gaps = find_gaps(gga_points("jitter_stationary.nmea"), 5.0)
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0].duration_s, 13.0)
+
+
+class JitterTests(unittest.TestCase):
+    def test_parked_with_noise_is_detected(self) -> None:
+        points = []
+        for index in range(12):
+            offset = 0.000004 if index % 2 else -0.000004
+            points.append(Point(lat=-22.6933 + offset, lon=117.7883 - offset, time_s=float(index)))
+        windows = stationary_jitter(points, radius_m=1.5, min_points=5)
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(windows[0].count, 12)
+        self.assertGreater(windows[0].path_m, 3.0)
+        self.assertLess(windows[0].rms_m, 1.5)
+        self.assertGreater(windows[0].wander_ratio, 2.0)
+
+    def test_real_movement_is_not_jitter(self) -> None:
+        points = [Point(lat=0.0, lon=index * 0.0001, time_s=float(index)) for index in range(12)]
+        self.assertEqual(stationary_jitter(points), [])
+
+    def test_too_few_points(self) -> None:
+        points = [Point(lat=0.0, lon=0.0, time_s=0.0), Point(lat=0.0, lon=0.0, time_s=1.0)]
+        self.assertEqual(stationary_jitter(points), [])
+
+    def test_zero_radius_disables_detection(self) -> None:
+        points = [Point(lat=0.0, lon=0.0, time_s=float(index)) for index in range(10)]
+        self.assertEqual(stationary_jitter(points, radius_m=0.0), [])
+
+    def test_fixture_parked_truck_is_detected(self) -> None:
+        windows = stationary_jitter(gga_points("jitter_stationary.nmea"))
+        self.assertEqual(len(windows), 1)
+        self.assertGreaterEqual(windows[0].count, 30)
+        self.assertIsNotNone(windows[0].duration_s)
+
+
