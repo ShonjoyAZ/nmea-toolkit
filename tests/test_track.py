@@ -239,3 +239,33 @@ class JitterTests(unittest.TestCase):
         self.assertIsNotNone(windows[0].duration_s)
 
 
+class TrackSummaryTests(unittest.TestCase):
+    def test_empty_track(self) -> None:
+        summary = track_summary([])
+        self.assertEqual(summary["points"], 0)
+        self.assertEqual(summary["distance_m"], 0.0)
+        self.assertIsNone(summary["duration_s"])
+
+    def test_clean_fixture_summary(self) -> None:
+        summary = track_summary(gga_points("clean_fix.nmea"))
+        self.assertEqual(summary["points"], 6)
+        self.assertAlmostEqual(float(summary["distance_m"] or 0.0), 16.7, delta=0.5)
+        self.assertAlmostEqual(float(summary["duration_s"] or 0.0), 5.0)
+        self.assertAlmostEqual(float(summary["moving_speed_kmh"] or 0.0), 12.0, delta=0.3)
+        self.assertEqual(summary["gaps"], 0)
+        self.assertEqual(summary["jitter_windows"], 0)
+
+    def test_jitter_fixture_summary(self) -> None:
+        summary = track_summary(gga_points("jitter_stationary.nmea"))
+        self.assertEqual(summary["points"], 35)
+        self.assertEqual(summary["gaps"], 1)
+        self.assertEqual(summary["jitter_windows"], 1)
+        self.assertAlmostEqual(float(summary["longest_gap_s"] or 0.0), 13.0)
+
+    def test_stationary_vehicle_has_no_moving_speed(self) -> None:
+        points = [Point(lat=0.0, lon=0.0, time_s=0.0), Point(lat=0.0, lon=0.0, time_s=1.0)]
+        self.assertIsNone(track_summary(points)["moving_speed_kmh"])
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
